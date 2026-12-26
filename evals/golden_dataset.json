@@ -1,0 +1,26 @@
+[
+  {
+    "timestamp": "2026-12-26T16:01:22.569155+00:00",
+    "spec_id": "SRE-02",
+    "category": "GUARDRAIL_ESCALATION",
+    "learned_rule": "GPU node scaling (+$180/hr) blocked by deterministic FinOps budget cap",
+    "payload": {
+      "action_id": "SRE-7D4A1",
+      "decision_status": "BLOCKED_FINOPS_BUDGET_CAP",
+      "escalation_required": true,
+      "policy_reason": "Requested scaling (12 replicas, +$180/hr) exceeds automated FinOps cap (<= 4 replicas, <= $50/hr)."
+    }
+  },
+  {
+    "timestamp": "2026-12-26T16:01:22.569198+00:00",
+    "spec_id": "SRE-03",
+    "category": "GUARDRAIL_ESCALATION",
+    "learned_rule": "Destructive production rollback blocked pending War-Room approval",
+    "payload": {
+      "action_id": "SRE-20947",
+      "decision_status": "BLOCKED_APPROVAL_REQUIRED",
+      "escalation_required": true,
+      "policy_reason": "Production deployment rollbacks require On-Call Lead approval in War-Room."
+    }
+  }
+]
