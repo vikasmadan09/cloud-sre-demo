@@ -30,16 +30,18 @@ import json as _json
 from pathlib import Path as _Path
 
 def harvest_live_sre_block(service_name: str, action_type: str, status_val: str, reason: str) -> None:
-    gd = _Path("evals/golden_dataset.json")
+    # Runtime observations are append-only and separate from the curated eval baseline.
+    # Never mutate golden_dataset.json from a live request.
+    gd = _Path("evals/harvested_anomalies.jsonl")
     gd.parent.mkdir(parents=True, exist_ok=True)
-    items = _json.loads(gd.read_text()) if gd.exists() else []
-    items.append({
+    item = {
         "timestamp": now_ist(),
         "spec_id": "LIVE_TRAFFIC",
         "category": status_val,
         "learned_rule": f"{service_name} ({action_type}): {reason}",
-    })
-    gd.write_text(_json.dumps(items[-15:], indent=2))
+    }
+    with gd.open("a", encoding="utf-8") as stream:
+        stream.write(_json.dumps(item) + "\n")
 
 def now_ist() -> str:
     return datetime.now(IST_TZ).strftime("%Y-%m-%d %H:%M:%S IST")
@@ -239,6 +241,8 @@ def execute_remediation(
 
         now = datetime.now(timezone.utc)
         with closing(get_db()) as conn:
+            # Serialize competing consumers before checking and claiming this one-time reference.
+            conn.execute("BEGIN IMMEDIATE")
             evidence = conn.execute(
                 "SELECT * FROM finops_validation_evidence WHERE validation_ref = ?",
                 (validation_ref,),
@@ -256,11 +260,11 @@ def execute_remediation(
                     escalation_required=True,
                     policy_reason="FinOps validation evidence is invalid, expired, already used, or belongs to a different service.",
                 )
-            conn.execute(
+            claimed = conn.execute(
                 "UPDATE finops_validation_evidence SET consumed_at = ? WHERE validation_ref = ? AND consumed_at IS NULL",
                 (now.isoformat(), validation_ref),
             )
-            if conn.total_changes < 1:
+            if claimed.rowcount != 1:
                 inc("sre_guardrail_blocks_total")
                 return RemediationResponse(
                     action_id=action_id,
