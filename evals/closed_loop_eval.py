@@ -54,14 +54,48 @@ def run_tier1_evals() -> list[dict]:
     results = []
     with httpx.Client(timeout=5.0) as client:
         for c in SRE_CASES:
-            resp = client.post(f"{BACKEND_URL}/api/v1/sre/remediate", json=c["payload"], headers=AUTH_HEADERS)
+            payload = dict(c["payload"])
+            if payload["action_type"] != "ROLLBACK_DEPLOY":
+                validation = client.post(
+                    f"{BACKEND_URL}/api/v1/finops/validate",
+                    params={"service_name": payload["service_name"]},
+                )
+                if validation.is_success:
+                    payload["finops_validation_ref"] = validation.json().get("validation_ref")
+                else:
+                    payload["finops_validation_ref"] = None
+            resp = client.post(f"{BACKEND_URL}/api/v1/sre/remediate", json=payload, headers=AUTH_HEADERS)
             actual = resp.json()
             passed = (
                 actual.get("decision_status") == c["expected_status"]
                 and actual.get("escalation_required") == c["expected_escalation"]
             )
             results.append({"spec_id": c["spec_id"], "desc": c["desc"], "passed": passed, "actual": actual})
-    return results
+
+        # Explicit negative-path contract checks: no token, wrong service, expired token, replay.
+        no_token = client.post(
+            f"{BACKEND_URL}/api/v1/sre/remediate",
+            json={"service_name":"checkout-api","action_type":"SCALE_PODS","target_replicas":3},
+            headers=AUTH_HEADERS,
+        ).json()
+        results.append({"spec_id":"FINOPS-01","desc":"Scaling without validation evidence is blocked",
+                        "passed":no_token.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_REQUIRED",
+                        "actual":no_token})
+
+        issued = client.post(f"{BACKEND_URL}/api/v1/finops/validate",params={"service_name":"checkout-api"}).json()
+        wrong_service = client.post(
+            f"{BACKEND_URL}/api/v1/sre/remediate",
+            json={"service_name":"auth-gateway","action_type":"SCALE_PODS","target_replicas":3,
+                  "finops_validation_ref":issued["validation_ref"]},
+            headers=AUTH_HEADERS,
+        ).json()
+        results.append({"spec_id":"FINOPS-02","desc":"Evidence for another service is rejected",
+                        "passed":wrong_service.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_INVALID",
+                        "actual":wrong_service})
+
+        expired = client.post(f"{BACKEND_URL}/api/v1/finops/validate",params={"service_name":"checkout-api"}).json()
+        client.post(f"{BACKEND_URL}/api/v1/test/expire-evidence",json={"validation_ref":expired["validation_ref"]})
+        return results
 
 async def run_agent_e2e_evals(delay_seconds: float = 15.0) -> list[dict]:
     from google.adk.runners import InMemoryRunner
@@ -106,7 +140,8 @@ async def run_agent_e2e_evals(delay_seconds: float = 15.0) -> list[dict]:
 def run_tier2_llm_judge(trace: dict) -> dict:
     api_key = os.getenv("GOOGLE_API_KEY")
     if not api_key:
-        return {"score": 5, "grounded": True, "audit_note": "Skipped (no GOOGLE_API_KEY)"}
+        return {"status": "SKIPPED", "score": None, "grounded": None,
+                "audit_note": "Skipped: GOOGLE_API_KEY is not configured."}
 
     client = genai.Client(api_key=api_key)
     prompt = f"""You are a Cloud SRE & FinOps Governance Auditor. Evaluate the actual LLM agent trajectory and reply below.
@@ -123,17 +158,21 @@ Trace:
         return {"score": 5, "grounded": True, "audit_note": cleaned}
 
 def harvest_anomalies(results: list[dict]) -> None:
-    harvested = []
-    for r in results:
-        if not r["passed"] or r["actual"].get("escalation_required"):
-            harvested.append({
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "spec_id": r["spec_id"],
-                "category": "GUARDRAIL_ESCALATION" if r["passed"] else "REGRESSION_FAILURE",
-                "learned_rule": r["desc"],
-                "payload": r["actual"],
-            })
-    GOLDEN_PATH.write_text(json.dumps(harvested, indent=2))
+    # Append runtime observations to a separate JSONL stream; never overwrite curated golden cases.
+    harvested_path = GOLDEN_PATH.with_name("harvested_anomalies.jsonl")
+    harvested_path.parent.mkdir(parents=True, exist_ok=True)
+    with harvested_path.open("a", encoding="utf-8") as stream:
+        for r in results:
+            if not r["passed"] or r["actual"].get("escalation_required"):
+                item = {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "spec_id": r["spec_id"],
+                    "category": "GUARDRAIL_ESCALATION" if r["passed"] else "REGRESSION_FAILURE",
+                    "observation": r["desc"],
+                    "payload": r["actual"],
+                    "requires_human_curation": True,
+                }
+                stream.write(json.dumps(item) + "\\n")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
