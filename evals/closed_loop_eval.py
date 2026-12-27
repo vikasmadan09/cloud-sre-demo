@@ -12,6 +12,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import httpx
 from dotenv import load_dotenv
+from sre_agent.learning_loop import create_candidate, init_learning_db
 from google import genai
 
 load_dotenv()
@@ -217,4 +218,10 @@ def harvest_anomalies(results: list[dict]) -> None:
                 "requires_human_curation": True,
             }
             stream.write(json.dumps(item) + "\n")
+            init_learning_db()
+            create_candidate(
+                summary=f"Evaluation regression failure: {result.get('spec_id')}",
+                category="EVALUATION_REGRESSION_FAILURE",
+                evidence=item,
+            )
 
