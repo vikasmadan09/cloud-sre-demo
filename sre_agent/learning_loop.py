@@ -50,6 +50,18 @@ def init_learning_db() -> None:
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS learning_review_audit (
+                audit_id TEXT PRIMARY KEY,
+                candidate_id TEXT NOT NULL,
+                reviewer TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                notes TEXT NOT NULL,
+                change_type TEXT,
+                proposed_change TEXT,
+                reviewed_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS incident_outcomes (
                 outcome_id TEXT PRIMARY KEY,
                 incident_id TEXT NOT NULL,
@@ -147,17 +159,25 @@ def review_candidate(candidate_id: str, *, decision: str, reviewer: str,
         if row["status"] not in {"PENDING_REVIEW", "NEEDS_INVESTIGATION"}:
             raise ValueError("Candidate has already reached a terminal review state.")
         status = {
-            "APPROVE": "APPROVED_FOR_TEST_AUTHORING",
+            "APPROVE": "APPROVED_FOR_CHANGE_REVIEW",
             "REJECT": "REJECTED",
             "NEEDS_INVESTIGATION": "NEEDS_INVESTIGATION",
         }[decision]
+        reviewed_at = _now()
         conn.execute("""
             UPDATE learning_candidates
             SET status=?, updated_at=?, reviewer=?, review_decision=?,
                 review_notes=?, change_type=?, proposed_change=?
             WHERE candidate_id=?
-        """, (status, _now(), reviewer, decision, notes, change_type,
+        """, (status, reviewed_at, reviewer, decision, notes, change_type,
               proposed_change, candidate_id))
+        conn.execute("""
+            INSERT INTO learning_review_audit
+            (audit_id, candidate_id, reviewer, decision, notes, change_type,
+             proposed_change, reviewed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (f"REV-{uuid.uuid4().hex[:10].upper()}", candidate_id,
+              reviewer, decision, notes, change_type, proposed_change, reviewed_at))
         updated = conn.execute(
             "SELECT * FROM learning_candidates WHERE candidate_id = ?",
             (candidate_id,),
@@ -175,7 +195,7 @@ def promote_to_test_case(candidate_id: str) -> dict[str, Any] | None:
         ).fetchone()
         if not row:
             return None
-        if row["status"] != "APPROVED_FOR_TEST_AUTHORING":
+        if row["status"] != "APPROVED_FOR_CHANGE_REVIEW":
             raise ValueError("Only human-approved candidates can be promoted.")
         if row["change_type"] != "TEST_CASE":
             raise ValueError("Only TEST_CASE approvals can be promoted as test cases.")
@@ -228,3 +248,12 @@ def export_approved_cases(path: str = "evals/proposed_cases.jsonl") -> int:
         for item in new_items:
             stream.write(json.dumps(item, sort_keys=True) + "\n")
     return len(new_items)
+
+
+def list_review_history(candidate_id: str) -> list[dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM learning_review_audit WHERE candidate_id = ? ORDER BY reviewed_at",
+            (candidate_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
