@@ -72,5 +72,8 @@ async def run_incident(prompt: str, incident_id: str) -> dict[str, Any]:
 
 
 async def close_runner() -> None:
-    """Close ADK-managed tool resources during service shutdown."""
-    await _runner.close()
+    """Lifecycle hook reserved for future persistent tool/session resources.
+
+    The current ADK Runner API does not require an explicit close operation here.
+    """
+    return None
