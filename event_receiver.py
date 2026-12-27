@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sre_agent.alert_payload import parse_alertmanager_payload
 from sre_agent.runner_service import close_runner, run_incident
 from sre_agent.learning_loop import (
-    REVIEW_TOKEN, export_approved_cases, get_candidate, init_learning_db,
+    REVIEW_TOKEN, create_candidate, export_approved_cases, get_candidate, init_learning_db,
     list_candidates, promote_to_test_case, record_incident_outcome,
     record_workflow_failure, review_candidate,
 )
@@ -167,6 +167,13 @@ class ReviewRequest(BaseModel):
     proposed_change: str | None = None
 
 
+class LearningCandidateRequest(BaseModel):
+    summary: str = Field(min_length=1, max_length=500)
+    category: str = Field(default="HUMAN_REPORTED_UNEXPECTED_OUTCOME", max_length=100)
+    incident_id: str | None = None
+    evidence: dict[str, Any]
+
+
 class IncidentOutcomeRequest(BaseModel):
     outcome: str = Field(min_length=1, max_length=120)
     recorded_by: str = Field(min_length=1, max_length=120)
@@ -176,6 +183,18 @@ class IncidentOutcomeRequest(BaseModel):
 def require_learning_reviewer(token: str | None) -> None:
     if REVIEW_TOKEN and token != REVIEW_TOKEN:
         raise HTTPException(status_code=401, detail="Invalid learning review token.")
+
+
+@app.post("/learning/candidates")
+def submit_learning_candidate(
+    body: LearningCandidateRequest,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
+    return create_candidate(
+        summary=body.summary, category=body.category,
+        incident_id=body.incident_id, evidence=body.evidence,
+    )
 
 
 @app.get("/learning/candidates")
