@@ -45,7 +45,7 @@ class LearningLoopTests(unittest.TestCase):
             change_type="TEST_CASE",
             proposed_change="Add a regression asserting exact service identity before FinOps validation.",
         )
-        self.assertEqual(reviewed["status"], "APPROVED_FOR_TEST_AUTHORING")
+        self.assertEqual(reviewed["status"], "APPROVED_FOR_CHANGE_REVIEW")
         case = learning_loop.promote_to_test_case(item["candidate_id"])
         self.assertEqual(case["source_candidate_id"], item["candidate_id"])
         self.assertTrue(case["requires_regression_evaluation"])
