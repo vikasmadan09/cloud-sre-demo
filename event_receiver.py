@@ -198,12 +198,20 @@ def submit_learning_candidate(
 
 
 @app.get("/learning/candidates")
-def learning_candidates(status: str | None = None):
+def learning_candidates(
+    status: str | None = None,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
     return {"candidates": list_candidates(status)}
 
 
 @app.get("/learning/candidates/{candidate_id}")
-def learning_candidate(candidate_id: str):
+def learning_candidate(
+    candidate_id: str,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
     candidate = get_candidate(candidate_id)
     if not candidate:
         raise HTTPException(status_code=404, detail="Learning candidate not found.")
@@ -211,7 +219,11 @@ def learning_candidate(candidate_id: str):
 
 
 @app.get("/learning/candidates/{candidate_id}/history")
-def learning_candidate_history(candidate_id: str):
+def learning_candidate_history(
+    candidate_id: str,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
     if not get_candidate(candidate_id):
         raise HTTPException(status_code=404, detail="Learning candidate not found.")
     return {"history": list_review_history(candidate_id)}
