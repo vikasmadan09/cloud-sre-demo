@@ -50,7 +50,8 @@ class LearningLoopTests(unittest.TestCase):
         case = learning_loop.promote_to_test_case(item["candidate_id"])
         self.assertEqual(case["source_candidate_id"], item["candidate_id"])
         self.assertTrue(case["requires_regression_evaluation"])
-        self.assertFalse(Path("evals/golden_dataset.json").read_text(encoding="utf-8").find(item["candidate_id"]) >= 0)
+        golden_path = Path(__file__).resolve().parents[1] / "evals" / "golden_dataset.json"
+        self.assertNotIn(item["candidate_id"], golden_path.read_text(encoding="utf-8"))
 
     def test_rejected_candidate_cannot_be_promoted(self):
         item = learning_loop.create_candidate(summary="False positive", evidence={})
@@ -100,6 +101,15 @@ class LearningLoopTests(unittest.TestCase):
         self.assertEqual(first["candidate_id"], second["candidate_id"])
         self.assertEqual(second["evidence"]["occurrence_count"], 2)
         self.assertEqual(len(second["evidence"]["repeat_observations"]), 1)
+        for index in range(25):
+            second = learning_loop.create_candidate(
+                summary="Telemetry selected the wrong service",
+                category="AGENT_MAPPING_FAILURE",
+                evidence={"sequence": index},
+                incident_id=f"inc-{index + 3}",
+            )
+        self.assertEqual(second["evidence"]["occurrence_count"], 27)
+        self.assertEqual(len(second["evidence"]["repeat_observations"]), 20)
 
     def test_deduplication_does_not_merge_after_candidate_approved(self):
         first = learning_loop.create_candidate(
