@@ -257,3 +257,51 @@ def list_review_history(candidate_id: str) -> list[dict[str, Any]]:
             (candidate_id,),
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def propose_instruction_change(candidate_id: str, *, role: str,
+                               instruction_text: str, reviewer: str,
+                               rationale: str = "",
+                               output_path: str = "evals/proposed_instruction_changes.jsonl") -> dict[str, Any]:
+    """Export a human-authored instruction proposal; never changes the active instruction set."""
+    from sre_agent.instruction_set import load_instruction_set
+
+    if role not in {"telemetry", "finops", "remediation"}:
+        raise ValueError("role must be telemetry, finops, or remediation")
+    if not instruction_text.strip():
+        raise ValueError("instruction_text cannot be empty")
+    active = load_instruction_set()
+    total = sum(
+        len(instruction_text if key == role else value)
+        for key, value in active["instructions"].items()
+    )
+    if total > active["max_total_chars"]:
+        raise ValueError(
+            f"Proposed instruction exceeds context budget: {total} characters; "
+            f"limit is {active['max_total_chars']}."
+        )
+    candidate = get_candidate(candidate_id)
+    if not candidate:
+        raise LookupError("Learning candidate not found.")
+    if candidate["status"] != "APPROVED_FOR_CHANGE_REVIEW" or candidate["change_type"] != "INSTRUCTION_CHANGE":
+        raise ValueError("An approved INSTRUCTION_CHANGE candidate is required.")
+    proposal = {
+        "proposal_id": f"IP-{uuid.uuid4().hex[:10].upper()}",
+        "candidate_id": candidate_id,
+        "role": role,
+        "base_instruction_version": active["version"],
+        "proposed_instruction": instruction_text.strip(),
+        "rationale": rationale,
+        "prepared_by": reviewer,
+        "status": "PROPOSAL_ONLY_REQUIRES_REGRESSION_AND_CODE_REVIEW",
+        "created_at": _now(),
+        "active_instruction_changed": False,
+    }
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+    if any(json.loads(line).get("candidate_id") == candidate_id for line in existing if line.strip()):
+        raise ValueError("An instruction proposal already exists for this candidate.")
+    with target.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(proposal, sort_keys=True) + "\\n")
+    return proposal
