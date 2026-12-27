@@ -57,8 +57,11 @@ The backend remains the final enforcement boundary regardless of agent instructi
 - evals/golden_dataset.json is a curated, version-controlled evaluation baseline.
 - Backend policy tests cover missing, valid, wrong-service, expired and replayed validation evidence, plus cost/replica guardrails.
 - Alert payload tests cover firing/resolved alerts, missing service identity and malformed scaling annotations.
-- Runtime observations are kept separate from the curated baseline and must be reviewed before being promoted to evaluation cases or agent instructions.
-- Agent instruction or policy changes should be versioned and regression-evaluated before release.
+- Runtime observations are kept separate from the curated baseline and must be reviewed before promotion.
+- Recurring findings with the same category and normalised summary are consolidated into one open learning candidate. The total occurrence count is retained, while only the latest 20 evidence examples are kept.
+- Approved candidates are no longer merged into; a new observation starts a fresh candidate so review decisions remain auditable.
+- Runtime agent instructions live in `sre_agent/instruction_set.json`, are versioned, and have a 4,200-character combined budget. `agent.py` loads these instructions at process startup.
+- An approved instruction change can be exported as a proposal to `evals/proposed_instruction_changes.jsonl`. This does not modify the active instruction file. A developer must consolidate the change, update the version, run regression tests, and complete code review before release.
 
 ## Human-governed learning workflow
 
@@ -70,13 +73,13 @@ The operational path and learning path are separate:
 4. An operator can submit an unexpected outcome with supporting evidence, or inspect the harvested evaluation-failure JSONL.
 5. A reviewer approves, rejects, or requests investigation. Approval must name the change type (test, instruction, policy, or tool) and rationale.
 6. An approved test candidate can be promoted to a proposal and exported to `evals/proposed_cases.jsonl`.
-7. A developer reviews the proposal, authors/updates the actual regression test or golden case, runs the full evaluation suite, and commits the change through normal code review.
+7. A developer reviews the proposal, consolidates it into a general rule (rather than adding incident-specific exceptions), updates the versioned instruction set or deterministic code as appropriate, runs the regression suite, and commits through code review.
 
 **Important boundaries**
 - Expected guardrail escalations are valid operational outcomes; they are not classified as regression failures just because escalation was required.
 - The evaluator records failed cases separately in `evals/harvested_anomalies.jsonl`. It does not silently append them to `golden_dataset.json`.
 - Invalid or malformed LLM-judge responses are marked `INVALID`; they never receive a default passing score.
-- Human approval does not itself change prompts, policies, tools, or the curated baseline.
+- Human approval does not itself change prompts, policies, tools, or the curated baseline. Instruction proposals are bounded by the active instruction budget and are never applied automatically.
 - The current Runner trace stores event text, not a complete structured tool-call audit. Full tool-call/response capture and richer evaluation correlation remain follow-up work.
 - The review API is a local POC. Set `LEARNING_REVIEW_TOKEN` to require a token; without it, review endpoints must remain on a trusted local environment.
 
@@ -85,6 +88,7 @@ Useful endpoints on port 8002:
 - `GET /learning/candidates/{candidate_id}`
 - `POST /learning/candidates` (human-submitted unexpected outcome)
 - `POST /learning/candidates/{candidate_id}/review`
+- `POST /learning/candidates/{candidate_id}/instruction-proposal` (approved instruction changes only)
 - `POST /learning/candidates/{candidate_id}/promote`
 - `POST /learning/export-proposals`
 - `POST /incidents/{incident_id}/outcome`
