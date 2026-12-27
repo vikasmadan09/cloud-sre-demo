@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sre_agent.alert_payload import parse_alertmanager_payload
 from sre_agent.runner_service import close_runner, run_incident
 from sre_agent.learning_loop import (
-    REVIEW_TOKEN, create_candidate, export_approved_cases, get_candidate, init_learning_db,
+    REVIEW_TOKEN, create_candidate, export_approved_cases, get_candidate, init_learning_db, list_review_history,
     list_candidates, promote_to_test_case, record_incident_outcome,
     record_workflow_failure, review_candidate,
 )
@@ -208,6 +208,13 @@ def learning_candidate(candidate_id: str):
     if not candidate:
         raise HTTPException(status_code=404, detail="Learning candidate not found.")
     return candidate
+
+
+@app.get("/learning/candidates/{candidate_id}/history")
+def learning_candidate_history(candidate_id: str):
+    if not get_candidate(candidate_id):
+        raise HTTPException(status_code=404, detail="Learning candidate not found.")
+    return {"history": list_review_history(candidate_id)}
 
 
 @app.post("/learning/candidates/{candidate_id}/review")
