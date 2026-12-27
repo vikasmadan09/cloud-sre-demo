@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import sys
-import sqlite3
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -98,7 +97,8 @@ def run_tier1_evals() -> list[dict]:
             f"{BACKEND_URL}/api/v1/finops/validate", params={"service_name":"checkout-api"}
         ).json()
         # The demo evaluator expires this test fixture directly in SQLite; no test-only API is exposed.
-        with sqlite3.connect("cloud_sre_finops.db") as db:
+        from backend import DB_PATH
+        with __import__("sqlite3").connect(DB_PATH) as db:
             db.execute(
                 "UPDATE finops_validation_evidence SET expires_at = ? WHERE validation_ref = ?",
                 ((datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(), expired["validation_ref"]),
