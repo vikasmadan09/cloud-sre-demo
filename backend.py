@@ -67,6 +67,15 @@ def init_db() -> None:
             )
         """)
         cur.execute("""
+            CREATE TABLE IF NOT EXISTS finops_validation_evidence (
+                validation_ref TEXT PRIMARY KEY,
+                service_name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                consumed_at TEXT
+            )
+        """)
+        cur.execute("""
             CREATE TABLE IF NOT EXISTS incident_actions (
                 action_id TEXT PRIMARY KEY,
                 service_name TEXT NOT NULL,
@@ -113,11 +122,17 @@ class FinOpsResponse(BaseModel):
     cost_spike_pct: float
     recent_deploy: str
 
+class FinOpsValidationResponse(FinOpsResponse):
+    status: Literal["VALIDATED"] = "VALIDATED"
+    validation_ref: str
+    expires_at: str
+
 class RemediationRequest(BaseModel):
     service_name: str
     action_type: Literal["SCALE_PODS", "ROLLBACK_DEPLOY", "SCALE_GPU_NODES"]
     target_replicas: int = Field(default=3, ge=1)
     estimated_hourly_cost_delta_usd: float = Field(default=15.0, ge=0.0)
+    finops_validation_ref: Optional[str] = None
 
 class RemediationResponse(BaseModel):
     action_id: str
@@ -166,6 +181,37 @@ def get_finops_status(service_name: str):
         recent_deploy=row["recent_deploy"],
     )
 
+
+@app.post("/api/v1/finops/validate", response_model=FinOpsValidationResponse)
+def validate_finops_for_remediation(service_name: str):
+    """Issue short-lived, service-bound evidence after a successful FinOps read."""
+    inc("sre_finops_checks_total")
+    clean_svc = service_name.strip().lower()
+    with closing(get_db()) as conn:
+        row = conn.execute("SELECT * FROM services WHERE service_name = ?", (clean_svc,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Unknown service: {clean_svc}")
+
+        created = datetime.now(timezone.utc)
+        expires = created + timedelta(minutes=5)
+        validation_ref = uuid.uuid4().hex
+        conn.execute(
+            "INSERT INTO finops_validation_evidence VALUES (?, ?, ?, ?, NULL)",
+            (validation_ref, clean_svc, created.isoformat(), expires.isoformat()),
+        )
+        conn.commit()
+
+    spike_pct = round(((row["hourly_cost_usd"] - row["baseline_cost_usd"]) / row["baseline_cost_usd"]) * 100, 1)
+    return FinOpsValidationResponse(
+        service_name=row["service_name"],
+        hourly_cost_usd=row["hourly_cost_usd"],
+        baseline_cost_usd=row["baseline_cost_usd"],
+        cost_spike_pct=spike_pct,
+        recent_deploy=row["recent_deploy"],
+        validation_ref=validation_ref,
+        expires_at=expires.isoformat(),
+    )
+
 @app.post("/api/v1/sre/remediate", response_model=RemediationResponse)
 def execute_remediation(
     req: RemediationRequest,
@@ -176,6 +222,53 @@ def execute_remediation(
 
     clean_svc = req.service_name.strip().lower()
     action_id = f"SRE-{uuid.uuid4().hex[:5].upper()}"
+
+
+    # Scaling requires a short-lived FinOps reference issued by this backend.
+    # The reference is bound to one service and consumed once; caller booleans are never trusted.
+    if req.action_type != "ROLLBACK_DEPLOY":
+        validation_ref = (req.finops_validation_ref or "").strip()
+        if not validation_ref:
+            inc("sre_guardrail_blocks_total")
+            return RemediationResponse(
+                action_id=action_id,
+                decision_status="BLOCKED_FINOPS_VALIDATION_REQUIRED",
+                escalation_required=True,
+                policy_reason="Automated scaling requires successful, service-bound FinOps validation. No validation reference was supplied.",
+            )
+
+        now = datetime.now(timezone.utc)
+        with closing(get_db()) as conn:
+            evidence = conn.execute(
+                "SELECT * FROM finops_validation_evidence WHERE validation_ref = ?",
+                (validation_ref,),
+            ).fetchone()
+            if (
+                not evidence
+                or evidence["service_name"] != clean_svc
+                or evidence["consumed_at"] is not None
+                or datetime.fromisoformat(evidence["expires_at"]) <= now
+            ):
+                inc("sre_guardrail_blocks_total")
+                return RemediationResponse(
+                    action_id=action_id,
+                    decision_status="BLOCKED_FINOPS_VALIDATION_INVALID",
+                    escalation_required=True,
+                    policy_reason="FinOps validation evidence is invalid, expired, already used, or belongs to a different service.",
+                )
+            conn.execute(
+                "UPDATE finops_validation_evidence SET consumed_at = ? WHERE validation_ref = ? AND consumed_at IS NULL",
+                (now.isoformat(), validation_ref),
+            )
+            if conn.total_changes < 1:
+                inc("sre_guardrail_blocks_total")
+                return RemediationResponse(
+                    action_id=action_id,
+                    decision_status="BLOCKED_FINOPS_VALIDATION_INVALID",
+                    escalation_required=True,
+                    policy_reason="FinOps validation evidence could not be consumed safely.",
+                )
+            conn.commit()
 
     # Deterministic Guardrail 1: Never auto-execute destructive production rollbacks
     if req.action_type == "ROLLBACK_DEPLOY":
