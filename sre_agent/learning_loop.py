@@ -4,8 +4,10 @@ Operational guardrail escalations are valid outcomes, not learning failures.
 Candidates require an observed workflow/evaluation failure or an explicit human report.
 No endpoint mutates agent instructions or the curated golden dataset.
 """
+import hashlib
 import json
 import os
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -29,6 +31,13 @@ def _connect():
     return conn
 
 
+def _fingerprint(category: str, summary: str) -> str:
+    normalised = re.sub(r"\s+", " ", summary.casefold()).strip()
+    return hashlib.sha256(
+        f"{category.upper()}::{normalised}".encode("utf-8")
+    ).hexdigest()
+
+
 def init_learning_db() -> None:
     with _connect() as conn:
         conn.execute("""
@@ -46,9 +55,26 @@ def init_learning_db() -> None:
                 review_notes TEXT,
                 change_type TEXT,
                 proposed_change TEXT,
-                approved_case_json TEXT
+                approved_case_json TEXT,
+                fingerprint TEXT
             )
         """)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(learning_candidates)")}
+        if "fingerprint" not in columns:
+            conn.execute("ALTER TABLE learning_candidates ADD COLUMN fingerprint TEXT")
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_learning_candidate_fingerprint
+            ON learning_candidates(fingerprint, status)
+        """)
+        # Backfill existing records so deduplication also works after upgrading an old DB.
+        rows = conn.execute(
+            "SELECT candidate_id, category, summary FROM learning_candidates WHERE fingerprint IS NULL"
+        ).fetchall()
+        for row in rows:
+            conn.execute(
+                "UPDATE learning_candidates SET fingerprint=? WHERE candidate_id=?",
+                (_fingerprint(row["category"], row["summary"]), row["candidate_id"]),
+            )
         conn.execute("""
             CREATE TABLE IF NOT EXISTS learning_review_audit (
                 audit_id TEXT PRIMARY KEY,
@@ -86,17 +112,47 @@ def _candidate(row) -> dict[str, Any]:
 def create_candidate(*, summary: str, evidence: dict[str, Any],
                      category: str = "WORKFLOW_FAILURE",
                      incident_id: str | None = None) -> dict[str, Any]:
-    """Persist a candidate. Callers must only submit unexpected outcomes."""
+    """Persist a finding and merge repeats into an open, not-yet-approved candidate."""
     candidate_id = f"LC-{uuid.uuid4().hex[:10].upper()}"
     now = _now()
+    fingerprint = _fingerprint(category, summary)
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("""
+            SELECT * FROM learning_candidates
+            WHERE fingerprint = ? AND status IN ('PENDING_REVIEW', 'NEEDS_INVESTIGATION')
+            ORDER BY created_at LIMIT 1
+        """, (fingerprint,)).fetchone()
+        if existing:
+            merged = json.loads(existing["evidence_json"])
+            merged["occurrence_count"] = int(merged.get("occurrence_count", 1)) + 1
+            observations = merged.setdefault("repeat_observations", [])
+            observations.append({
+                "incident_id": incident_id,
+                "evidence": evidence,
+                "observed_at": now,
+            })
+            # Keep the latest 20 examples; retain the total count for trend analysis.
+            merged["repeat_observations"] = observations[-20:]
+            conn.execute("""
+                UPDATE learning_candidates SET evidence_json=?, updated_at=? WHERE candidate_id=?
+            """, (json.dumps(merged, default=str), now, existing["candidate_id"]))
+            row = conn.execute(
+                "SELECT * FROM learning_candidates WHERE candidate_id=?",
+                (existing["candidate_id"],),
+            ).fetchone()
+            return _candidate(row)
+
+        initial_evidence = dict(evidence)
+        initial_evidence.setdefault("occurrence_count", 1)
+        initial_evidence.setdefault("repeat_observations", [])
         conn.execute("""
             INSERT INTO learning_candidates
             (candidate_id, incident_id, category, status, summary, evidence_json,
-             created_at, updated_at)
-            VALUES (?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?)
+             created_at, updated_at, fingerprint)
+            VALUES (?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?)
         """, (candidate_id, incident_id, category, summary,
-              json.dumps(evidence, default=str), now, now))
+              json.dumps(initial_evidence, default=str), now, now, fingerprint))
         row = conn.execute(
             "SELECT * FROM learning_candidates WHERE candidate_id = ?",
             (candidate_id,),
@@ -303,5 +359,5 @@ def propose_instruction_change(candidate_id: str, *, role: str,
     if any(json.loads(line).get("candidate_id") == candidate_id for line in existing if line.strip()):
         raise ValueError("An instruction proposal already exists for this candidate.")
     with target.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(proposal, sort_keys=True) + "\\n")
+        stream.write(json.dumps(proposal, sort_keys=True) + "\n")
     return proposal
