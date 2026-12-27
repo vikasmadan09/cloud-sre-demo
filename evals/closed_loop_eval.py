@@ -3,7 +3,8 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime, timezone
+import sqlite3
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -93,8 +94,44 @@ def run_tier1_evals() -> list[dict]:
                         "passed":wrong_service.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_INVALID",
                         "actual":wrong_service})
 
-        expired = client.post(f"{BACKEND_URL}/api/v1/finops/validate",params={"service_name":"checkout-api"}).json()
-        client.post(f"{BACKEND_URL}/api/v1/test/expire-evidence",json={"validation_ref":expired["validation_ref"]})
+        expired = client.post(
+            f"{BACKEND_URL}/api/v1/finops/validate", params={"service_name":"checkout-api"}
+        ).json()
+        # The demo evaluator expires this test fixture directly in SQLite; no test-only API is exposed.
+        with sqlite3.connect("cloud_sre_finops.db") as db:
+            db.execute(
+                "UPDATE finops_validation_evidence SET expires_at = ? WHERE validation_ref = ?",
+                ((datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(), expired["validation_ref"]),
+            )
+        expired_result = client.post(
+            f"{BACKEND_URL}/api/v1/sre/remediate",
+            json={"service_name":"checkout-api","action_type":"SCALE_PODS","target_replicas":3,
+                  "finops_validation_ref":expired["validation_ref"]},
+            headers=AUTH_HEADERS,
+        ).json()
+        results.append({"spec_id":"FINOPS-03","desc":"Expired validation evidence is rejected",
+                        "passed":expired_result.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_INVALID",
+                        "actual":expired_result})
+
+        replay_ref = client.post(
+            f"{BACKEND_URL}/api/v1/finops/validate", params={"service_name":"checkout-api"}
+        ).json()["validation_ref"]
+        first_use = client.post(
+            f"{BACKEND_URL}/api/v1/sre/remediate",
+            json={"service_name":"checkout-api","action_type":"SCALE_PODS","target_replicas":3,
+                  "finops_validation_ref":replay_ref},
+            headers=AUTH_HEADERS,
+        ).json()
+        replay = client.post(
+            f"{BACKEND_URL}/api/v1/sre/remediate",
+            json={"service_name":"checkout-api","action_type":"SCALE_PODS","target_replicas":3,
+                  "finops_validation_ref":replay_ref},
+            headers=AUTH_HEADERS,
+        ).json()
+        results.append({"spec_id":"FINOPS-04","desc":"Validation evidence cannot be replayed",
+                        "passed":first_use.get("decision_status")=="AUTO_EXECUTED" and
+                                 replay.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_INVALID",
+                        "actual":{"first_use":first_use,"replay":replay}})
         return results
 
 async def run_agent_e2e_evals(delay_seconds: float = 15.0) -> list[dict]:
