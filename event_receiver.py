@@ -18,7 +18,7 @@ from sre_agent.alert_payload import parse_alertmanager_payload
 from sre_agent.runner_service import close_runner, run_incident
 from sre_agent.learning_loop import (
     REVIEW_TOKEN, create_candidate, export_approved_cases, get_candidate, init_learning_db, list_review_history,
-    list_candidates, promote_to_test_case, record_incident_outcome,
+    list_candidates, promote_to_test_case, propose_instruction_change, record_incident_outcome,
     record_workflow_failure, review_candidate,
 )
 
@@ -167,6 +167,13 @@ class ReviewRequest(BaseModel):
     proposed_change: str | None = None
 
 
+class InstructionProposalRequest(BaseModel):
+    role: str
+    instruction_text: str = Field(min_length=1, max_length=6000)
+    reviewer: str = Field(min_length=1, max_length=120)
+    rationale: str = Field(default="", max_length=1000)
+
+
 class LearningCandidateRequest(BaseModel):
     summary: str = Field(min_length=1, max_length=500)
     category: str = Field(default="HUMAN_REPORTED_UNEXPECTED_OUTCOME", max_length=100)
@@ -247,6 +254,24 @@ def review_learning_candidate(
     if not candidate:
         raise HTTPException(status_code=404, detail="Learning candidate not found.")
     return candidate
+
+
+@app.post("/learning/candidates/{candidate_id}/instruction-proposal")
+def create_instruction_proposal(
+    candidate_id: str,
+    body: InstructionProposalRequest,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
+    try:
+        return propose_instruction_change(
+            candidate_id, role=body.role, instruction_text=body.instruction_text,
+            reviewer=body.reviewer, rationale=body.rationale,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/learning/candidates/{candidate_id}/promote")
