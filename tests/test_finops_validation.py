@@ -22,12 +22,11 @@ class FinOpsEvidenceTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def issue_ref(self, service="checkout-api"):
-        with backend.app.router.lifespan_context(backend.app):
-            from fastapi.testclient import TestClient
-            with TestClient(backend.app) as client:
-                response = client.post("/api/v1/finops/validate", params={"service_name": service})
-                self.assertEqual(response.status_code, 200)
-                return response.json()["validation_ref"]
+        from fastapi.testclient import TestClient
+        with TestClient(backend.app) as client:
+            response = client.post("/api/v1/finops/validate", params={"service_name": service})
+            self.assertEqual(response.status_code, 200)
+            return response.json()["validation_ref"]
 
     def remediate(self, service="checkout-api", ref=None, cost=15.0, replicas=3):
         request = backend.RemediationRequest(
