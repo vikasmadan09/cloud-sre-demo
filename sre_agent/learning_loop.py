@@ -1,0 +1,230 @@
+"""Human-governed learning candidates for the Cloud SRE POC.
+
+Operational guardrail escalations are valid outcomes, not learning failures.
+Candidates require an observed workflow/evaluation failure or an explicit human report.
+No endpoint mutates agent instructions or the curated golden dataset.
+"""
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+LEARNING_DB = os.getenv("SRE_LEARNING_DB", os.getenv("SRE_EVENT_DB", "sre_incidents.db"))
+REVIEW_TOKEN = os.getenv("LEARNING_REVIEW_TOKEN", "")
+
+VALID_DECISIONS = {"APPROVE", "REJECT", "NEEDS_INVESTIGATION"}
+VALID_CHANGE_TYPES = {"TEST_CASE", "INSTRUCTION_CHANGE", "POLICY_CHANGE", "TOOL_FIX"}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _connect():
+    conn = sqlite3.connect(LEARNING_DB, timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_learning_db() -> None:
+    with _connect() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS learning_candidates (
+                candidate_id TEXT PRIMARY KEY,
+                incident_id TEXT,
+                category TEXT NOT NULL,
+                status TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                evidence_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                reviewer TEXT,
+                review_decision TEXT,
+                review_notes TEXT,
+                change_type TEXT,
+                proposed_change TEXT,
+                approved_case_json TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS incident_outcomes (
+                outcome_id TEXT PRIMARY KEY,
+                incident_id TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                notes TEXT,
+                recorded_by TEXT NOT NULL,
+                recorded_at TEXT NOT NULL
+            )
+        """)
+
+
+def _candidate(row) -> dict[str, Any]:
+    item = dict(row)
+    item["evidence"] = json.loads(item.pop("evidence_json"))
+    item["approved_case"] = (
+        json.loads(item.pop("approved_case_json"))
+        if item.get("approved_case_json") else None
+    )
+    return item
+
+
+def create_candidate(*, summary: str, evidence: dict[str, Any],
+                     category: str = "WORKFLOW_FAILURE",
+                     incident_id: str | None = None) -> dict[str, Any]:
+    """Persist a candidate. Callers must only submit unexpected outcomes."""
+    candidate_id = f"LC-{uuid.uuid4().hex[:10].upper()}"
+    now = _now()
+    with _connect() as conn:
+        conn.execute("""
+            INSERT INTO learning_candidates
+            (candidate_id, incident_id, category, status, summary, evidence_json,
+             created_at, updated_at)
+            VALUES (?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?)
+        """, (candidate_id, incident_id, category, summary,
+              json.dumps(evidence, default=str), now, now))
+        row = conn.execute(
+            "SELECT * FROM learning_candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+    return _candidate(row)
+
+
+def record_workflow_failure(incident_id: str, error_type: str) -> dict[str, Any]:
+    return create_candidate(
+        incident_id=incident_id,
+        category="WORKFLOW_EXECUTION_FAILURE",
+        summary="The incident workflow terminated before producing a completed result.",
+        evidence={"incident_id": incident_id, "error_type": error_type,
+                  "classification_note": "Execution failure; human review required."},
+    )
+
+
+def list_candidates(status: str | None = None) -> list[dict[str, Any]]:
+    with _connect() as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT * FROM learning_candidates WHERE status = ? ORDER BY created_at",
+                (status.upper(),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM learning_candidates ORDER BY created_at DESC"
+            ).fetchall()
+    return [_candidate(row) for row in rows]
+
+
+def get_candidate(candidate_id: str) -> dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM learning_candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+    return _candidate(row) if row else None
+
+
+def review_candidate(candidate_id: str, *, decision: str, reviewer: str,
+                     notes: str = "", change_type: str | None = None,
+                     proposed_change: str | None = None) -> dict[str, Any] | None:
+    decision = decision.upper()
+    if decision not in VALID_DECISIONS:
+        raise ValueError(f"decision must be one of {sorted(VALID_DECISIONS)}")
+    if decision == "APPROVE":
+        if change_type not in VALID_CHANGE_TYPES:
+            raise ValueError(f"change_type must be one of {sorted(VALID_CHANGE_TYPES)}")
+        if not proposed_change or not proposed_change.strip():
+            raise ValueError("An approved candidate requires a proposed_change.")
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT status FROM learning_candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        if not row:
+            return None
+        if row["status"] not in {"PENDING_REVIEW", "NEEDS_INVESTIGATION"}:
+            raise ValueError("Candidate has already reached a terminal review state.")
+        status = {
+            "APPROVE": "APPROVED_FOR_TEST_AUTHORING",
+            "REJECT": "REJECTED",
+            "NEEDS_INVESTIGATION": "NEEDS_INVESTIGATION",
+        }[decision]
+        conn.execute("""
+            UPDATE learning_candidates
+            SET status=?, updated_at=?, reviewer=?, review_decision=?,
+                review_notes=?, change_type=?, proposed_change=?
+            WHERE candidate_id=?
+        """, (status, _now(), reviewer, decision, notes, change_type,
+              proposed_change, candidate_id))
+        updated = conn.execute(
+            "SELECT * FROM learning_candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+    return _candidate(updated)
+
+
+def promote_to_test_case(candidate_id: str) -> dict[str, Any] | None:
+    """Create an exportable test-case proposal; never edits golden_dataset.json."""
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT * FROM learning_candidates WHERE candidate_id = ?",
+            (candidate_id,),
+        ).fetchone()
+        if not row:
+            return None
+        if row["status"] != "APPROVED_FOR_TEST_AUTHORING":
+            raise ValueError("Only human-approved candidates can be promoted.")
+        if row["change_type"] != "TEST_CASE":
+            raise ValueError("Only TEST_CASE approvals can be promoted as test cases.")
+        evidence = json.loads(row["evidence_json"])
+        case = {
+            "spec_id": f"REVIEW-{row['candidate_id']}",
+            "category": "HUMAN_APPROVED_REGRESSION_CASE",
+            "description": row["summary"],
+            "human_rationale": row["proposed_change"],
+            "source_candidate_id": row["candidate_id"],
+            "source_incident_id": row["incident_id"],
+            "evidence": evidence,
+            "requires_regression_evaluation": True,
+        }
+        conn.execute("""
+            UPDATE learning_candidates
+            SET status='PROMOTED_FOR_REGRESSION', updated_at=?, approved_case_json=?
+            WHERE candidate_id=?
+        """, (_now(), json.dumps(case, default=str), candidate_id))
+    return case
+
+
+def record_incident_outcome(*, incident_id: str, outcome: str,
+                            recorded_by: str, notes: str = "") -> dict[str, Any]:
+    outcome_id = f"OUT-{uuid.uuid4().hex[:10].upper()}"
+    with _connect() as conn:
+        conn.execute("""
+            INSERT INTO incident_outcomes
+            (outcome_id, incident_id, outcome, notes, recorded_by, recorded_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (outcome_id, incident_id, outcome, notes, recorded_by, _now()))
+    return {"outcome_id": outcome_id, "incident_id": incident_id,
+            "outcome": outcome, "notes": notes, "recorded_by": recorded_by}
+
+
+def export_approved_cases(path: str = "evals/proposed_cases.jsonl") -> int:
+    """Export promoted proposals for human-authored, version-controlled review."""
+    proposals = [
+        item["approved_case"] for item in list_candidates("PROMOTED_FOR_REGRESSION")
+        if item.get("approved_case")
+    ]
+    if not proposals:
+        return 0
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing = target.read_text(encoding="utf-8").splitlines() if target.exists() else []
+    known = {json.loads(line).get("source_candidate_id") for line in existing if line.strip()}
+    new_items = [p for p in proposals if p["source_candidate_id"] not in known]
+    with target.open("a", encoding="utf-8") as stream:
+        for item in new_items:
+            stream.write(json.dumps(item, sort_keys=True) + "\n")
+    return len(new_items)
