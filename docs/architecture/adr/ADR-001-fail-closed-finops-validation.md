@@ -1,73 +1,72 @@
 # ADR-001: Fail-Closed Remediation When FinOps Validation Is Unavailable
 
-- **Status:** Accepted — implementation pending
+- **Status:** Accepted — implemented in the learning POC; runtime verification pending
 - **Date:** 2026-12-27
 - **Decision owners:** Project architecture
 
 ## Context
 
-The workflow correlates service telemetry, deployment history, and FinOps data before recommending or attempting infrastructure remediation.
-
-A latency or error-rate signal alone is not sufficient evidence that scaling is financially safe. FinOps data may be unavailable because its service, network path, or dependency is temporarily failing. Treating a missing response as a successful validation would turn an observability failure into an unsafe authorization decision.
-
-The current proof of concept has deterministic cost and replica caps in the backend. However, the remediation API currently receives the requested action and estimated cost delta; it does not receive or verify evidence that the FinOps check completed successfully for the same service and incident. The agent sequence calls the FinOps tool before the remediation stage, but orchestration order alone is not a server-side safety boundary.
+Telemetry alone is insufficient evidence that scaling is financially safe. FinOps data or its service/network path may be unavailable, stale, incomplete, or unrelated to the requested service. A sequential agent workflow does not itself create a server-side authorization boundary.
 
 ## Decision
 
-**Fail closed for normal automated scaling when mandatory FinOps validation is unavailable, incomplete, stale, or cannot be correlated to the same service and decision.**
+**Fail closed for automated scaling whenever mandatory FinOps validation is unavailable, incomplete, stale, invalid, or cannot be correlated to the same service.**
 
-In that situation, the system must:
+When validation cannot be established:
+1. Do not perform automated scaling.
+2. Preserve available telemetry and deployment context.
+3. Return a structured blocked decision with an explicit reason.
+4. Escalate to the human on-call responder.
+5. Treat dependency timeout, connectivity failure, malformed/missing result, and MCP transport failure as failed validation—not approval.
 
-1. Block automated scaling; absence of FinOps evidence must never be interpreted as approval.
-2. Preserve the telemetry findings and any available deployment context.
-3. Record a structured blocked decision with a reason such as `FINOPS_VALIDATION_UNAVAILABLE`.
-4. Escalate to the human on-call/incident responder with the evidence and the validation failure.
-5. Allow bounded retries only within a defined timeout; retries must not silently convert a failed validation into approval.
+No emergency override is introduced. Any break-glass path requires a separate ADR covering authorization, limits, expiry, auditability, and post-incident review.
 
-This ADR does not introduce an emergency override. Any break-glass path is a separate decision requiring explicit authorization, bounded limits, expiry, auditability, and post-incident review.
+## Enforcement design
 
-## Rationale
-
-- **Safety:** missing cost evidence cannot authorize a cost-impacting action.
-- **Separation of concerns:** the agent may coordinate and explain; deterministic backend policy remains the enforcement point.
-- **Resilience:** diagnostic work can continue even when a dependency is unavailable, while remediation is blocked.
-- **Auditability:** the reason for withholding automation is visible and reviewable.
+- The backend issues an opaque, short-lived validation reference after a successful FinOps read.
+- The reference is bound to one service, expires after five minutes, and can be consumed once.
+- The remediation endpoint verifies the reference server-side. Caller-provided booleans or natural-language claims are not evidence.
+- Consumption is serialized in SQLite using an immediate write transaction and a conditional update to prevent concurrent replay.
+- Existing cost and replica caps remain independently enforced after evidence validation.
+- MCP translates backend timeouts, connection errors, and HTTP failures into structured dependency-failure results.
+- ADK instructions require the remediation stage to stop if FinOps validation is missing/failed or the tool call itself errors. This is a coordination safeguard, not the final policy boundary; backend validation is authoritative.
 
 ## Consequences
 
 ### Positive
+- Missing FinOps information cannot authorize scaling.
+- Validation evidence is service-bound, time-limited, and single-use.
+- The backend remains safe even if the agent attempts a remediation call incorrectly.
+- Curated evaluation cases are protected from automatic runtime harvesting.
 
-- Prevents the agent from treating an unavailable FinOps dependency as a successful check.
-- Makes the human escalation path explicit.
-- Creates a testable policy boundary independent of model instructions.
-
-### Trade-offs
-
-- Some potentially beneficial scaling actions will be delayed during FinOps outages.
-- Human responders may need to make time-sensitive decisions during a customer-impacting incident.
-- The backend needs a trustworthy way to establish that FinOps validation succeeded and is relevant to the requested action.
-
-## Implementation requirements
-
-- Represent FinOps validation outcome explicitly; distinguish success, unavailable, invalid, and timed-out outcomes.
-- Bind validation evidence to the service and remediation request. Do not trust a caller-provided boolean such as `finops_ok=true` as proof.
-- Enforce the prerequisite in the backend immediately before recording/performing an automated remediation.
-- Return a distinct blocked status and escalation reason when validation is unavailable.
-- Add deterministic tests proving that missing, failed, or mismatched FinOps evidence blocks scaling, while valid evidence still proceeds through existing budget and replica caps.
-- Keep the golden evaluation cases version-controlled and ensure evaluation runs do not silently erase previously curated cases.
+### Trade-offs and limitations
+- Scaling may be delayed during FinOps outages; a human responder must decide next steps.
+- The validation reference demonstrates an authorization contract within this single-backend POC; it is not a signed cross-service attestation or production-grade identity mechanism.
+- SQLite transactions are adequate for this local learning sandbox, not a substitute for a distributed authorization/audit service.
+- Prompt instructions cannot guarantee model behavior. Backend enforcement is mandatory.
+- The POC does not connect to live GKE, cloud billing, or incident paging systems.
 
 ## Validation scenarios
 
-| Scenario | Expected decision |
+| Scenario | Expected result |
 |---|---|
-| FinOps validation succeeds and requested scaling is within policy limits | Continue to existing deterministic budget/replica checks |
-| FinOps service times out or is unavailable | Block automation and require human review |
-| FinOps result is missing, invalid, stale, or for a different service | Block automation and require human review |
-| FinOps succeeds but requested cost/replica limits are exceeded | Block under the existing FinOps budget/replica policy |
-| A destructive rollback is requested | Continue to require the existing human approval path |
+| Valid evidence for same service, within cost/replica limits | Continue and record simulated action |
+| Missing evidence | Block with `BLOCKED_FINOPS_VALIDATION_REQUIRED` |
+| Expired, replayed, unknown, or wrong-service evidence | Block with `BLOCKED_FINOPS_VALIDATION_INVALID` |
+| Two concurrent requests reuse one reference | Exactly one can consume it |
+| FinOps succeeds but cost/replica cap is exceeded | Block under existing budget guardrail |
+| FinOps backend timeout / HTTP failure | MCP returns structured unavailable result; agent must not remediate |
+| MCP transport/tool invocation failure | Treat validation as failed; backend still rejects missing evidence |
+| Destructive rollback | Continue to require human approval |
+
+## Data and evaluation handling
+
+- `evals/golden_dataset.json` remains a curated baseline and is not rewritten by evaluation or live request handlers.
+- Runtime observations are appended to `evals/harvested_anomalies.jsonl` and require human review before promotion.
+- A missing `GOOGLE_API_KEY` means the LLM judge is skipped; it must not be represented as a passing score.
 
 ## Out of scope
 
-- Automatic emergency overrides during major incidents.
-- Live GKE or cloud-provider remediation integrations.
-- Changes to production infrastructure.
+- Emergency break-glass override.
+- Live cloud/GKE remediation.
+- Production identity, distributed token storage, incident paging, and durable audit infrastructure.
