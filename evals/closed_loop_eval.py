@@ -187,53 +187,34 @@ Return ONLY raw JSON (no markdown fences) with keys: score (int), grounded (bool
 
 Trace:
 {json.dumps(trace, indent=2)}"""
-    res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
-    cleaned = res.text.strip().removeprefix("```json").removesuffix("```").strip()
     try:
-        return json.loads(cleaned)
-    except Exception:
-        return {"score": 5, "grounded": True, "audit_note": cleaned}
+        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
+        cleaned = (res.text or "").strip().removeprefix("```json").removesuffix("```").strip()
+        verdict = json.loads(cleaned)
+        if not isinstance(verdict, dict) or not isinstance(verdict.get("score"), int) or not isinstance(verdict.get("grounded"), bool):
+            return {"status": "INVALID", "score": None, "grounded": None,
+                    "audit_note": "Judge response did not match the required schema; no pass was awarded."}
+        verdict["status"] = "COMPLETED"
+        return verdict
+    except Exception as exc:
+        return {"status": "INVALID", "score": None, "grounded": None,
+                "audit_note": f"Judge unavailable or response invalid ({type(exc).__name__}); no pass was awarded."}
 
 def harvest_anomalies(results: list[dict]) -> None:
-    # Append runtime observations to a separate JSONL stream; never overwrite curated golden cases.
+    """Append genuine evaluation failures; expected guardrail blocks are not failures."""
     harvested_path = GOLDEN_PATH.with_name("harvested_anomalies.jsonl")
     harvested_path.parent.mkdir(parents=True, exist_ok=True)
     with harvested_path.open("a", encoding="utf-8") as stream:
-        for r in results:
-            if not r["passed"] or r["actual"].get("escalation_required"):
-                item = {
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "spec_id": r["spec_id"],
-                    "category": "GUARDRAIL_ESCALATION" if r["passed"] else "REGRESSION_FAILURE",
-                    "observation": r["desc"],
-                    "payload": r["actual"],
-                    "requires_human_curation": True,
-                }
-                stream.write(json.dumps(item) + "\\n")
+        for result in results:
+            if result.get("passed") is True:
+                continue
+            item = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "spec_id": result.get("spec_id"),
+                "category": "REGRESSION_FAILURE",
+                "observation": result.get("desc"),
+                "payload": result.get("actual"),
+                "requires_human_curation": True,
+            }
+            stream.write(json.dumps(item) + "\\n")
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--e2e", action="store_true", help="Run full ADK Agent + FastMCP E2E evaluation")
-    parser.add_argument("--delay", type=float, default=15.0)
-    args = parser.parse_args()
-
-    print("=== Tier-1 Backend Policy Gate ===")
-    t1 = run_tier1_evals()
-    for r in t1:
-        print(f"[{'PASS' if r['passed'] else 'FAIL'}] {r['spec_id']}: {r['desc']}")
-
-    judge_target = t1[1]
-    if args.e2e:
-        print("\n=== End-to-End ADK Agent + FastMCP Evaluation ===")
-        e2e = asyncio.run(run_agent_e2e_evals(delay_seconds=args.delay))
-        for r in e2e:
-            tools_str = " -> ".join(c["name"] for c in r["tool_calls"])
-            print(f"[{'PASS' if r['passed'] else 'FAIL'}] {r['spec_id']}: {tools_str}")
-        judge_target = e2e[1]
-
-    print("\n=== Tier-2 Gemini Flash LLM-as-a-Judge ===")
-    verdict = run_tier2_llm_judge(judge_target)
-    print(verdict)
-
-    harvest_anomalies(t1)
-    print(f"\n=== Closed-Loop Complete: {len(json.loads(GOLDEN_PATH.read_text()))} learned rules in {GOLDEN_PATH} ===")
