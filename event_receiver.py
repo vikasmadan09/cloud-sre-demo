@@ -11,11 +11,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
 from sre_agent.alert_payload import parse_alertmanager_payload
 from sre_agent.runner_service import close_runner, run_incident
-
+from sre_agent.learning_loop import (\n    REVIEW_TOKEN, export_approved_cases, get_candidate, init_learning_db,\n    list_candidates, promote_to_test_case, record_incident_outcome,\n    record_workflow_failure, review_candidate,\n)\n
 EVENT_DB = os.getenv("SRE_EVENT_DB", "sre_incidents.db")
 EXPECTED_TOKEN = os.getenv("ALERTMANAGER_WEBHOOK_TOKEN", "")
 
@@ -170,4 +171,110 @@ async def alertmanager_webhook(
     return JSONResponse(
         status_code=202,
         content={"received": len(incidents), "accepted": accepted},
+    )
+
+
+class ReviewRequest(BaseModel):
+    decision: str
+    reviewer: str = Field(min_length=1, max_length=120)
+    notes: str = ""
+    change_type: str | None = None
+    proposed_change: str | None = None
+
+
+class IncidentOutcomeRequest(BaseModel):
+    outcome: str = Field(min_length=1, max_length=120)
+    recorded_by: str = Field(min_length=1, max_length=120)
+    notes: str = ""
+
+
+def require_learning_reviewer(token: str | None) -> None:
+    # If no token is configured, this remains a local-only demo endpoint.
+    if REVIEW_TOKEN and token != REVIEW_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid learning review token.")
+
+
+@app.get("/learning/candidates")
+def learning_candidates(status: str | None = None):
+    return {"candidates": list_candidates(status)}
+
+
+@app.get("/learning/candidates/{candidate_id}")
+def learning_candidate(candidate_id: str):
+    candidate = get_candidate(candidate_id)
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Learning candidate not found.")
+    return candidate
+
+
+@app.post("/learning/candidates/{candidate_id}/review")
+def review_learning_candidate(
+    candidate_id: str,
+    body: ReviewRequest,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
+    try:
+        candidate = review_candidate(
+            candidate_id,
+            decision=body.decision,
+            reviewer=body.reviewer,
+            notes=body.notes,
+            change_type=body.change_type,
+            proposed_change=body.proposed_change,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not candidate:
+        raise HTTPException(status_code=404, detail="Learning candidate not found.")
+    return candidate
+
+
+@app.post("/learning/candidates/{candidate_id}/promote")
+def promote_learning_candidate(
+    candidate_id: str,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
+    try:
+        case = promote_to_test_case(candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if case is None:
+        raise HTTPException(status_code=404, detail="Learning candidate not found.")
+    return {
+        "status": "PROMOTED_FOR_REGRESSION",
+        "case": case,
+        "note": "Proposal only. Review and commit it to the version-controlled evaluation suite; the golden baseline was not modified.",
+    }
+
+
+@app.post("/learning/export-proposals")
+def export_learning_proposals(
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
+    count = export_approved_cases()
+    return {
+        "exported": count,
+        "path": "evals/proposed_cases.jsonl",
+        "note": "Human-reviewed proposals only. Add to the curated golden dataset through a normal code review after regression evaluation.",
+    }
+
+
+@app.post("/incidents/{incident_id}/outcome")
+def submit_incident_outcome(
+    incident_id: str,
+    body: IncidentOutcomeRequest,
+    x_learning_review_token: str | None = Header(default=None),
+):
+    require_learning_reviewer(x_learning_review_token)
+    incident = get_incident(incident_id)
+    if not incident:
+        raise HTTPException(status_code=404, detail="Incident not found.")
+    return record_incident_outcome(
+        incident_id=incident_id,
+        outcome=body.outcome,
+        recorded_by=body.recorded_by,
+        notes=body.notes,
     )
