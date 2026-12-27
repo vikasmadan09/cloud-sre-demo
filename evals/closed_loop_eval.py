@@ -12,10 +12,11 @@ if str(REPO_ROOT) not in sys.path:
 
 import httpx
 from dotenv import load_dotenv
-from sre_agent.learning_loop import create_candidate, init_learning_db
 from google import genai
 
 load_dotenv()
+
+from sre_agent.learning_loop import create_candidate, init_learning_db
 
 BACKEND_URL = os.getenv("SRE_BACKEND_URL", "http://localhost:8000").rstrip("/")
 AUTH_HEADERS = {"Authorization": "Bearer sre-eval-runner-jwt"}
