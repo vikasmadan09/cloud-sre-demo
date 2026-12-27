@@ -216,5 +216,5 @@ def harvest_anomalies(results: list[dict]) -> None:
                 "payload": result.get("actual"),
                 "requires_human_curation": True,
             }
-            stream.write(json.dumps(item) + "\\n")
+            stream.write(json.dumps(item) + "\n")
 
