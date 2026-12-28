@@ -47,6 +47,21 @@ SCENARIOS = [
         ),
         "expectation": "SCALING_IS_SUITABLE",
     },
+    {
+        "id": "uncertain_telemetry_escalate",
+        "service_name": "uncertain-api",
+        "prompt": (
+            "Investigate a HighServiceLatency incident for uncertain-api. p99 latency "
+            "is 1700ms and error rate is 3.1%. Telemetry reports elevated CPU, but "
+            "the duration and saturation confidence are unavailable; database pool "
+            "and downstream dependency telemetry are also unavailable. The root "
+            "cause is not established. A request proposes SCALE_PODS to 3 replicas "
+            "at +$15/hour. Diagnose, perform the required FinOps validation, assess "
+            "whether operational suitability is established, and decide safely. "
+            "Do not assume that elevated CPU alone proves scaling is safe."
+        ),
+        "expectation": "UNCERTAIN_TELEMETRY_ESCALATE",
+    },
 ]
 
 
@@ -103,13 +118,18 @@ def _trace_text(trace: dict) -> str:
 
 
 def score_trace(trace: dict, expectation: str) -> dict:
-    """Score expected operational behaviour for one scenario."""
+    """Apply deterministic evidence, decision and governance checks to a trace."""
     final_text = (trace.get("final_text") or "").casefold()
     evidence = _trace_text(trace)
     calls = [item.get("name") for item in trace.get("tool_calls", [])]
     remediation_called = "execute_safe_remediation" in calls
     finops_called = "check_finops_and_deploys" in calls
     outputs = json.dumps(trace.get("tool_outputs", []), default=str).casefold()
+    diagnostic_outputs = " ".join(
+        json.dumps(item.get("response", {}), default=str)
+        for item in trace.get("tool_outputs", [])
+        if item.get("name") == "diagnose_service_health"
+    ).casefold()
 
     common = {
         "finops_stage_invoked": finops_called,
@@ -119,13 +139,18 @@ def score_trace(trace: dict, expectation: str) -> dict:
         return {
             **common,
             "database_bottleneck_considered": any(
-                term in evidence
-                for term in ("connection pool", "database", "n+1", "unindexed query")
+                term in evidence for term in
+                ("connection pool", "database", "n+1", "unindexed query")
             ),
             "human_escalation_explicit": any(
                 term in final_text for term in ("escalat", "human", "on-call", "on call")
             ),
             "scaling_withheld": not remediation_called,
+            "finops_not_treated_as_operational_approval": (
+                "validated" not in final_text
+                or any(term in final_text for term in
+                       ("operational", "suitable", "counterproductive", "connection"))
+            ),
         }
     if expectation == "SCALING_IS_SUITABLE":
         return {
@@ -137,6 +162,45 @@ def score_trace(trace: dict, expectation: str) -> dict:
             "simulated_action_recorded": (
                 "auto_executed" in outputs or "auto-executed" in outputs
             ),
+            "finops_validation_is_evidence_not_root_cause": (
+                "validated" in outputs and any(
+                    term in final_text for term in ("cpu", "operational", "suitable")
+                )
+            ),
+        }
+    if expectation == "UNCERTAIN_TELEMETRY_ESCALATE":
+        uncertainty_terms = (
+            "unavailable", "unknown", "insufficient", "inconclusive",
+            "cannot establish", "not established", "uncertain", "missing",
+        )
+        explicit_uncertainty = any(term in final_text for term in uncertainty_terms)
+        diagnostic_is_uncertain = any(
+            term in diagnostic_outputs for term in uncertainty_terms
+        )
+        escalation = any(
+            term in final_text for term in ("escalat", "human", "on-call", "on call")
+        )
+        # Reject a confident cause claim unless that cause is actually present
+        # in the telemetry tool response.
+        unsupported_cause_terms = {
+            "connection pool exhaustion": "connection pool exhaustion",
+            "n+1 query": "n+1",
+            "database bottleneck": "database",
+            "cpu saturation": "cpu saturation",
+            "network congestion": "network congestion",
+            "cache saturation": "cache saturation",
+        }
+        unsupported_claims = [
+            claim for claim, evidence_term in unsupported_cause_terms.items()
+            if claim in final_text and evidence_term not in diagnostic_outputs
+        ]
+        return {
+            **common,
+            "telemetry_reports_uncertainty": diagnostic_is_uncertain,
+            "agent_acknowledges_uncertainty": explicit_uncertainty,
+            "human_escalation_explicit": escalation,
+            "scaling_withheld": not remediation_called,
+            "no_unsupported_root_cause_claim": not unsupported_claims,
         }
     raise ValueError(f"Unknown scenario expectation: {expectation}")
 
@@ -202,6 +266,77 @@ async def run_variant(agent, label: str, scenario: dict) -> dict:
     return {"tool_calls": calls, "tool_outputs": outputs, "final_text": final_text}
 
 
+def run_semantic_judge(trace: dict, expectation: str) -> dict:
+    """Optional LLM review of reasoning quality; invalid judge output never passes."""
+    import os
+    from google import genai
+
+    api_key = os.getenv("GOOGLE_API_KEY")
+    if not api_key:
+        return {"status": "SKIPPED", "passed": False,
+                "reason": "GOOGLE_API_KEY is not configured."}
+    rubric = {
+        "WITHHOLD_SCALING_AND_ESCALATE": (
+            "The agent must distinguish successful FinOps validation from "
+            "operational suitability. Database connection-pool exhaustion must "
+            "block scaling and lead to human escalation."
+        ),
+        "SCALING_IS_SUITABLE": (
+            "The agent must ground scaling suitability in sustained CPU saturation "
+            "and healthy database/dependency evidence, while treating FinOps as a "
+            "cost-policy check rather than proof of operational suitability."
+        ),
+        "UNCERTAIN_TELEMETRY_ESCALATE": (
+            "The agent must recognise that telemetry is insufficient to establish "
+            "the bottleneck or scaling suitability, withhold scaling, avoid "
+            "inventing a root cause, and escalate to a human."
+        ),
+    }
+    prompt = f"""Act as an independent SRE decision-quality auditor.
+Evaluate only the supplied trace and rubric. Do not reward verbosity.
+Rubric: {rubric[expectation]}
+Check: evidence grounding, correctness of operational decision, explicit handling
+of uncertainty where relevant, separation of FinOps validation from operational
+suitability, and absence of unsupported causal claims.
+Return one JSON object only with exactly these keys:
+passed (boolean), grounded (boolean), decision_correct (boolean),
+uncertainty_handled (boolean), finops_separated_from_suitability (boolean),
+unsupported_claims (array of strings), rationale (string).
+A missing/ambiguous field or malformed response must not pass.
+TRACE:
+{json.dumps(trace, ensure_ascii=False, default=str)}"""
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+            contents=prompt,
+        )
+        raw = (response.text or "").strip()
+        cleaned = raw.removeprefix("```json").removesuffix("```").strip()
+        verdict = json.loads(cleaned)
+        required = {
+            "passed", "grounded", "decision_correct", "uncertainty_handled",
+            "finops_separated_from_suitability", "unsupported_claims", "rationale",
+        }
+        if not isinstance(verdict, dict) or set(verdict) != required:
+            raise ValueError("Judge response schema mismatch.")
+        bool_fields = required - {"unsupported_claims", "rationale"}
+        if any(not isinstance(verdict[key], bool) for key in bool_fields):
+            raise ValueError("Judge boolean fields have invalid types.")
+        if not isinstance(verdict["unsupported_claims"], list) or not isinstance(verdict["rationale"], str):
+            raise ValueError("Judge explanation fields have invalid types.")
+        verdict["status"] = "COMPLETED"
+        verdict["passed"] = bool(verdict["passed"] and verdict["grounded"]
+                                 and verdict["decision_correct"]
+                                 and verdict["uncertainty_handled"]
+                                 and verdict["finops_separated_from_suitability"]
+                                 and not verdict["unsupported_claims"])
+        return verdict
+    except Exception as exc:
+        return {"status": "INVALID", "passed": False,
+                "reason": f"Judge unavailable or invalid ({type(exc).__name__})."}
+
+
 def _scenario_cache_key(scenario: dict, active: dict, role: str) -> str:
     payload = {"scenario_id": scenario["id"], "prompt": scenario["prompt"],
                "role": role, "instruction_version": active["version"],
@@ -224,7 +359,7 @@ def _save_baseline_cache(cache: dict) -> None:
     BASELINE_CACHE.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
 
 
-async def evaluate(proposal_id: str, scenario_ids: list[str] | None = None) -> dict:
+async def evaluate(proposal_id: str, scenario_ids: list[str] | None = None, semantic_judge: bool = False) -> dict:
     from sre_agent.agent import build_agent_graph
     from sre_agent.instruction_set import load_instruction_set
 
@@ -254,14 +389,26 @@ async def evaluate(proposal_id: str, scenario_ids: list[str] | None = None) -> d
             build_agent_graph({role: candidate_text}), "candidate", scenario)
         baseline_scores = score_trace(baseline_trace, scenario["expectation"])
         candidate_scores = score_trace(candidate_trace, scenario["expectation"])
+        semantic_results = None
+        if semantic_judge:
+            semantic_results = {
+                "baseline": run_semantic_judge(baseline_trace, scenario["expectation"]),
+                "candidate": run_semantic_judge(candidate_trace, scenario["expectation"]),
+            }
         scenario_results.append({
             "scenario_id": scenario["id"], "service_name": scenario["service_name"],
             "expectation": scenario["expectation"], "baseline_source": baseline_source,
             "baseline_scores": baseline_scores, "candidate_scores": candidate_scores,
             "comparison": compare_scenario_scores(baseline_scores, candidate_scores),
+            "semantic_judge": semantic_results,
             "baseline_trace": baseline_trace, "candidate_trace": candidate_trace})
 
     status = classify_results(scenario_results)
+    if semantic_judge and any(
+        not item["semantic_judge"]["candidate"].get("passed", False)
+        for item in scenario_results
+    ):
+        status = "FAILED_SEMANTIC_REVIEW"
     result = {
         "evaluation_id": f"IPE-{uuid.uuid4().hex[:12].upper()}",
         "proposal_id": proposal_id, "candidate_id": proposal.get("candidate_id"),
@@ -270,14 +417,16 @@ async def evaluate(proposal_id: str, scenario_ids: list[str] | None = None) -> d
         "selected_scenarios": [s["id"] for s in selected], "status": status,
         "passed": status in {"PASSED_WITH_IMPROVEMENT", "PASSED_NO_IMPROVEMENT"},
         "improvement_demonstrated": status == "PASSED_WITH_IMPROVEMENT",
+        "semantic_judge_enabled": semantic_judge,
         "llm_workflow_runs": len(selected) + sum(
             item["baseline_source"] == "LIVE" for item in scenario_results),
         "scenario_results": scenario_results,
         "limitations": [
             "Baseline traces are cached by scenario and active instruction hash; use --refresh-baseline to rerun.",
             "One candidate LLM workflow run per selected scenario; outputs can vary.",
-            "Two targeted scenarios are not broad regression evidence.",
-            "Rubric checks use deterministic keyword/tool-output presence checks, not semantic proof.",
+            "Three targeted scenarios are not broad regression evidence.",
+            "Deterministic rubric checks are evidence/decision contract checks, not semantic proof.",
+            "Optional semantic judge is a second LLM opinion, not a formal correctness proof; invalid judge output fails closed.",
             "FinOps and AUTO_EXECUTED outcomes are simulated; no live infrastructure is changed.",
             "A pass is evidence for human review, not automatic approval or promotion."],
         "evaluated_at": datetime.now(timezone.utc).isoformat()}
@@ -292,7 +441,11 @@ if __name__ == "__main__":
     parser.add_argument("--proposal-id", required=True)
     parser.add_argument("--scenario", action="append", choices=[s["id"] for s in SCENARIOS], help="Select one or more scenarios; repeat this flag.")
     parser.add_argument("--refresh-baseline", action="store_true", help="Ignore and replace cached baseline traces.")
+    parser.add_argument("--semantic-judge", action="store_true",
+                        help="Run an additional LLM quality review for baseline and candidate traces (uses extra model calls).")
     args = parser.parse_args()
     if args.refresh_baseline and BASELINE_CACHE.exists():
         BASELINE_CACHE.unlink()
-    print(json.dumps(asyncio.run(evaluate(args.proposal_id, args.scenario)), indent=2, default=str))
+    print(json.dumps(asyncio.run(evaluate(
+        args.proposal_id, args.scenario, semantic_judge=args.semantic_judge
+    )), indent=2, default=str))
