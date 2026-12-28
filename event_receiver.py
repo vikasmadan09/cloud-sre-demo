@@ -4,6 +4,7 @@ Local POC: BackgroundTasks and SQLite are not a durable distributed queue.
 Protect review endpoints with LEARNING_REVIEW_TOKEN before network exposure.
 """
 import json
+import logging
 import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
@@ -24,6 +25,7 @@ from sre_agent.learning_loop import (
 
 EVENT_DB = os.getenv("SRE_EVENT_DB", "sre_incidents.db")
 EXPECTED_TOKEN = os.getenv("ALERTMANAGER_WEBHOOK_TOKEN", "")
+logger = logging.getLogger(__name__)
 
 
 def init_event_db() -> None:
@@ -98,6 +100,9 @@ async def process_incident(incident: Any) -> None:
         )
         update_status(incident.incident_id, "COMPLETED", result)
     except Exception as exc:
+        # Preserve the traceback in the event-receiver logs; the incident API
+        # intentionally stores only the exception class, not sensitive details.
+        logger.exception("ADK incident workflow failed for incident_id=%s", incident.incident_id)
         update_status(incident.incident_id, "FAILED", {
             "incident_id": incident.incident_id,
             "status": "FAILED",
