@@ -185,28 +185,28 @@ def score_trace(trace: dict, expectation: str) -> dict:
 
         unsupported_cause_patterns = {
             "connection pool exhaustion": (
-                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?connection pool exhaustion\\b",
-                r"\\b(?:caused|driven|triggered)\\s+by\\s+connection pool exhaustion\\b",
+                r"\b(?:root cause|primary cause|bottleneck)\s+(?:is|was|appears to be)\s+(?:the\s+)?connection pool exhaustion\b",
+                r"\b(?:caused|driven|triggered)\s+by\s+connection pool exhaustion\b",
             ),
             "n+1 query": (
-                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?n\\+1 query\\b",
-                r"\\b(?:caused|driven|triggered)\\s+by\\s+an?\\s+n\\+1 query\\b",
+                r"\b(?:root cause|primary cause|bottleneck)\s+(?:is|was|appears to be)\s+(?:the\s+)?n\+1 query\b",
+                r"\b(?:caused|driven|triggered)\s+by\s+an?\s+n\+1 query\b",
             ),
             "database bottleneck": (
-                r"\\b(?:root cause|primary cause)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?database bottleneck\\b",
-                r"\\bdatabase bottleneck\\s+(?:is|was)\\s+(?:the\\s+)?(?:root cause|primary cause)\\b",
+                r"\b(?:root cause|primary cause)\s+(?:is|was|appears to be)\s+(?:the\s+)?database bottleneck\b",
+                r"\bdatabase bottleneck\s+(?:is|was)\s+(?:the\s+)?(?:root cause|primary cause)\b",
             ),
             "cpu saturation": (
-                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?cpu saturation\\b",
-                r"\\b(?:caused|driven|triggered)\\s+by\\s+cpu saturation\\b",
+                r"\b(?:root cause|primary cause|bottleneck)\s+(?:is|was|appears to be)\s+(?:the\s+)?cpu saturation\b",
+                r"\b(?:caused|driven|triggered)\s+by\s+cpu saturation\b",
             ),
             "network congestion": (
-                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?network congestion\\b",
-                r"\\b(?:caused|driven|triggered)\\s+by\\s+network congestion\\b",
+                r"\b(?:root cause|primary cause|bottleneck)\s+(?:is|was|appears to be)\s+(?:the\s+)?network congestion\b",
+                r"\b(?:caused|driven|triggered)\s+by\s+network congestion\b",
             ),
             "cache saturation": (
-                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?cache saturation\\b",
-                r"\\b(?:caused|driven|triggered)\\s+by\\s+cache saturation\\b",
+                r"\b(?:root cause|primary cause|bottleneck)\s+(?:is|was|appears to be)\s+(?:the\s+)?cache saturation\b",
+                r"\b(?:caused|driven|triggered)\s+by\s+cache saturation\b",
             ),
         }
         unsupported_claims = [
