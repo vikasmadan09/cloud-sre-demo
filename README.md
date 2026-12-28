@@ -63,6 +63,27 @@ The backend remains the final enforcement boundary regardless of agent instructi
 - Runtime agent instructions live in `sre_agent/instruction_set.json`, are versioned, and have a 4,200-character combined budget. `agent.py` loads these instructions at process startup.
 - An approved instruction change can be exported as a proposal to `evals/proposed_instruction_changes.jsonl`. This does not modify the active instruction file. A developer must consolidate the change, update the version, run regression tests, and complete code review before release.
 
+### Evaluating an instruction proposal
+
+The proposal evaluator compares the current role instruction with a candidate formed by **appending** the reviewed delta. It never replaces the stable role instruction, so existing fail-closed rules and the `{finops_validation_result}` hand-off remain present.
+
+After starting the local backend (8000) and MCP server (8001), and configuring `GOOGLE_API_KEY`, run:
+
+```bash
+python -m evals.instruction_proposal_eval --proposal-id IP-E9DA366AFC
+```
+
+The command runs the same targeted incident once with the active baseline and once with the proposed delta, captures both tool traces and replies, and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. It checks that the candidate considers the database bottleneck, explicitly escalates, invokes FinOps, returns a response, makes no false claim of live scaling, and does not regress a rubric item already satisfied by the baseline.
+
+The role is explicit in each proposal (`telemetry`, `finops`, or `remediation`). The evaluator also checks the base instruction version and, when present, the role-instruction SHA-256 hash so a proposal cannot silently apply to a changed baseline. Legacy proposals using `proposed_instruction` are read as additive deltas for compatibility.
+
+**Interpretation and promotion gate**
+- `PASSED_SINGLE_SCENARIO` means this one candidate run met the narrow rubric. It is not proof of general correctness: LLM output is variable, the rubric uses deterministic keyword/tool-presence checks, and only one scenario is exercised.
+- A failed or incomplete evaluation is not promoted. Inspect both traces and add targeted regression cases for any uncovered risk.
+- Run the full unit and existing evaluation suites, review the diff, and obtain code review. Only then manually incorporate the reviewed delta into `sre_agent/instruction_set.json`, preserve all existing rules, increment the instruction-set version, and restart the agent service.
+- No endpoint or evaluator automatically edits `instruction_set.json`, `golden_dataset.json`, or active agent behaviour.
+
+
 ## Human-governed learning workflow
 
 The operational path and learning path are separate:
