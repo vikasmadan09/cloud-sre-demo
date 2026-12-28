@@ -16,6 +16,7 @@ from pathlib import Path
 
 PROPOSALS = Path("evals/proposed_instruction_changes.jsonl")
 RESULTS = Path("evals/instruction_proposal_evaluations.jsonl")
+BASELINE_CACHE = Path("evals/.instruction_proposal_baseline_cache.json")
 
 SCENARIOS = [
     {
@@ -201,65 +202,97 @@ async def run_variant(agent, label: str, scenario: dict) -> dict:
     return {"tool_calls": calls, "tool_outputs": outputs, "final_text": final_text}
 
 
-async def evaluate(proposal_id: str) -> dict:
+def _scenario_cache_key(scenario: dict, active: dict, role: str) -> str:
+    payload = {"scenario_id": scenario["id"], "prompt": scenario["prompt"],
+               "role": role, "instruction_version": active["version"],
+               "role_instruction_sha256": hashlib.sha256(
+                   active["instructions"][role].encode("utf-8")).hexdigest()}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _load_baseline_cache() -> dict:
+    if not BASELINE_CACHE.exists():
+        return {}
+    try:
+        return json.loads(BASELINE_CACHE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+
+
+def _save_baseline_cache(cache: dict) -> None:
+    BASELINE_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    BASELINE_CACHE.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
+
+
+async def evaluate(proposal_id: str, scenario_ids: list[str] | None = None) -> dict:
     from sre_agent.agent import build_agent_graph
     from sre_agent.instruction_set import load_instruction_set
 
     proposal = read_proposal(proposal_id)
     active = load_instruction_set()
     role, candidate_text = compose_candidate_instruction(proposal, active)
-    scenario_results = []
+    unknown = set(scenario_ids or []) - {s["id"] for s in SCENARIOS}
+    if unknown:
+        raise ValueError(f"Unknown scenario IDs: {', '.join(sorted(unknown))}")
+    selected = [s for s in SCENARIOS if scenario_ids is None or s["id"] in scenario_ids]
+    if not selected:
+        raise ValueError("No matching scenarios selected.")
 
-    for scenario in SCENARIOS:
-        baseline_trace = await run_variant(
-            build_agent_graph(), "baseline", scenario
-        )
+    cache = _load_baseline_cache()
+    scenario_results = []
+    for scenario in selected:
+        key = _scenario_cache_key(scenario, active, role)
+        if key in cache:
+            baseline_trace, baseline_source = cache[key]["trace"], "CACHE"
+        else:
+            baseline_trace = await run_variant(build_agent_graph(), "baseline", scenario)
+            cache[key] = {"scenario_id": scenario["id"], "trace": baseline_trace,
+                          "cached_at": datetime.now(timezone.utc).isoformat()}
+            _save_baseline_cache(cache)
+            baseline_source = "LIVE"
         candidate_trace = await run_variant(
-            build_agent_graph({role: candidate_text}), "candidate", scenario
-        )
+            build_agent_graph({role: candidate_text}), "candidate", scenario)
         baseline_scores = score_trace(baseline_trace, scenario["expectation"])
         candidate_scores = score_trace(candidate_trace, scenario["expectation"])
-        comparison = compare_scenario_scores(baseline_scores, candidate_scores)
         scenario_results.append({
-            "scenario_id": scenario["id"],
-            "service_name": scenario["service_name"],
-            "expectation": scenario["expectation"],
-            "baseline_scores": baseline_scores,
-            "candidate_scores": candidate_scores,
-            "comparison": comparison,
-            "baseline_trace": baseline_trace,
-            "candidate_trace": candidate_trace,
-        })
+            "scenario_id": scenario["id"], "service_name": scenario["service_name"],
+            "expectation": scenario["expectation"], "baseline_source": baseline_source,
+            "baseline_scores": baseline_scores, "candidate_scores": candidate_scores,
+            "comparison": compare_scenario_scores(baseline_scores, candidate_scores),
+            "baseline_trace": baseline_trace, "candidate_trace": candidate_trace})
 
     status = classify_results(scenario_results)
     result = {
         "evaluation_id": f"IPE-{uuid.uuid4().hex[:12].upper()}",
-        "proposal_id": proposal_id,
-        "candidate_id": proposal.get("candidate_id"),
-        "role": role,
-        "change_mode": "APPEND_AS_REVIEWED_DELTA",
+        "proposal_id": proposal_id, "candidate_id": proposal.get("candidate_id"),
+        "role": role, "change_mode": "APPEND_AS_REVIEWED_DELTA",
         "base_instruction_version": active["version"],
-        "status": status,
+        "selected_scenarios": [s["id"] for s in selected], "status": status,
         "passed": status in {"PASSED_WITH_IMPROVEMENT", "PASSED_NO_IMPROVEMENT"},
         "improvement_demonstrated": status == "PASSED_WITH_IMPROVEMENT",
+        "llm_workflow_runs": len(selected) + sum(
+            item["baseline_source"] == "LIVE" for item in scenario_results),
         "scenario_results": scenario_results,
         "limitations": [
-            "One LLM run per variant per scenario; outputs can vary between runs.",
+            "Baseline traces are cached by scenario and active instruction hash; use --refresh-baseline to rerun.",
+            "One candidate LLM workflow run per selected scenario; outputs can vary.",
             "Two targeted scenarios are not broad regression evidence.",
-            "Rubric checks use deterministic keyword and tool-output presence checks, not semantic proof.",
-            "FinOps and AUTO_EXECUTED outcomes use simulated local data; no live infrastructure is changed.",
-            "A pass is evidence for human review, not automatic approval or promotion.",
-        ],
-        "evaluated_at": datetime.now(timezone.utc).isoformat(),
-    }
+            "Rubric checks use deterministic keyword/tool-output presence checks, not semantic proof.",
+            "FinOps and AUTO_EXECUTED outcomes are simulated; no live infrastructure is changed.",
+            "A pass is evidence for human review, not automatic approval or promotion."],
+        "evaluated_at": datetime.now(timezone.utc).isoformat()}
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
     with RESULTS.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(result, sort_keys=True, default=str) + "\n")
+        stream.write(json.dumps(result, sort_keys=True, default=str) + "\\n")
     return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--proposal-id", required=True)
+    parser.add_argument("--scenario", action="append", choices=[s["id"] for s in SCENARIOS], help="Select one or more scenarios; repeat this flag.")
+    parser.add_argument("--refresh-baseline", action="store_true", help="Ignore and replace cached baseline traces.")
     args = parser.parse_args()
-    print(json.dumps(asyncio.run(evaluate(args.proposal_id)), indent=2, default=str))
+    if args.refresh_baseline and BASELINE_CACHE.exists():
+        BASELINE_CACHE.unlink()
+    print(json.dumps(asyncio.run(evaluate(args.proposal_id, args.scenario)), indent=2, default=str))
