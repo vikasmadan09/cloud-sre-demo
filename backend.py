@@ -100,6 +100,9 @@ def init_db() -> None:
             ("search-api", "gke-prod-ap-south1", "DEGRADED", 1850.0, 3.2, 30.0, 28.0,
              "v3.8.1 stable; sustained legitimate request volume",
              "CPU saturation above 92% under sustained legitimate traffic; database connection pool and query latency are healthy."),
+            ("uncertain-api", "gke-prod-ap-south1", "DEGRADED", 1700.0, 3.1, 26.0, 25.0,
+             "No recent deployment; dependency telemetry delayed",
+             "Telemetry incomplete: CPU utilization is elevated but duration and saturation confidence are unavailable; database pool and downstream dependency telemetry are unavailable. Root cause cannot be established."),
         ]
         cur.executemany("INSERT OR IGNORE INTO services VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", seed)
         conn.commit()
