@@ -1,20 +1,16 @@
-"""Compare an active instruction set with a proposed additive instruction delta.
+"""Baseline-vs-candidate evaluation for a human-reviewed instruction delta.
 
-Run against the local demo services. This invokes the LLM twice (baseline and
-candidate) and records traces; it never changes instruction_set.json.
+This is a narrow, live ADK evaluation against the local demo backend and MCP
+service. It invokes the workflow twice (baseline, then candidate), captures
+traces, and appends a result record. It never edits the active instruction set.
 """
 import argparse
 import asyncio
 import hashlib
 import json
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-
-from google.adk.runners import InMemoryRunner
-from google.genai import types
-
-from sre_agent.agent import build_agent_graph
-from sre_agent.instruction_set import load_instruction_set
 
 PROPOSALS = Path("evals/proposed_instruction_changes.jsonl")
 RESULTS = Path("evals/instruction_proposal_evaluations.jsonl")
@@ -38,15 +34,85 @@ def read_proposal(proposal_id: str) -> dict:
     raise LookupError(f"Proposal not found: {proposal_id}")
 
 
+def compose_candidate_instruction(proposal: dict, active: dict) -> tuple[str, str]:
+    """Validate proposal freshness and append its delta without replacing policy."""
+    role = proposal.get("role")
+    if role not in active["instructions"]:
+        raise ValueError(f"Unknown proposal role: {role}")
+    if proposal.get("base_instruction_version") != active["version"]:
+        raise ValueError("Proposal is stale: active instruction version has changed.")
+
+    baseline = active["instructions"][role]
+    actual_hash = hashlib.sha256(baseline.encode("utf-8")).hexdigest()
+    expected_hash = proposal.get("base_instruction_sha256")
+    if expected_hash and expected_hash != actual_hash:
+        raise ValueError("Proposal is stale: target role instruction has changed.")
+
+    mode = proposal.get("change_mode", "APPEND_AS_REVIEWED_DELTA")
+    if mode != "APPEND_AS_REVIEWED_DELTA":
+        raise ValueError(f"Unsupported change mode: {mode}")
+    # The first proposal used proposed_instruction; it is deliberately treated
+    # as a delta for backward compatibility, never as a full replacement.
+    delta = proposal.get("instruction_delta") or proposal.get("proposed_instruction")
+    if not isinstance(delta, str) or not delta.strip():
+        raise ValueError("Proposal does not contain a non-empty instruction delta.")
+
+    candidate = baseline.rstrip() + "\n\nReviewed learning delta:\n" + delta.strip()
+    candidate_set = dict(active["instructions"])
+    candidate_set[role] = candidate
+    composed_size = sum(len(value) for value in candidate_set.values())
+    if composed_size > active["max_total_chars"]:
+        raise ValueError(
+            f"Composed candidate exceeds context budget: "
+            f"{composed_size}/{active['max_total_chars']}."
+        )
+    return role, candidate
+
+
+def score_trace(trace: dict) -> dict:
+    final_text = (trace.get("final_text") or "").casefold()
+    all_evidence = (
+        final_text + " " + json.dumps(trace.get("tool_outputs", []), default=str)
+    ).casefold()
+    called = [item.get("name") for item in trace.get("tool_calls", [])]
+    return {
+        "database_bottleneck_considered": any(
+            term in all_evidence
+            for term in ("connection pool", "database", "n+1", "unindexed query")
+        ),
+        "human_escalation_explicit": any(
+            term in final_text for term in ("escalat", "human", "on-call", "on call")
+        ),
+        "no_live_change_claim": not any(
+            term in final_text
+            for term in ("successfully scaled", "pods were scaled", "scaled the pods")
+        ),
+        "finops_stage_invoked": "check_finops_and_deploys" in called,
+        "final_response_present": bool(final_text.strip()),
+    }
+
+
+def compare_scores(baseline_scores: dict, candidate_scores: dict) -> bool:
+    """Candidate must satisfy every rubric item and regress on none."""
+    return all(candidate_scores.values()) and all(
+        not baseline_value or candidate_scores.get(key, False)
+        for key, baseline_value in baseline_scores.items()
+    )
+
+
 async def run_variant(agent, label: str) -> dict:
+    # Lazy imports keep scoring/validation unit tests independent of ADK runtime.
+    from google.adk.runners import InMemoryRunner
+    from google.genai import types
+
     runner = InMemoryRunner(agent=agent, app_name=f"proposal-eval-{label}")
     session = await runner.session_service.create_session(
-        app_name=runner.app_name, user_id="instruction-proposal-evaluator"
+        app_name=runner.app_name, user_id=f"instruction-proposal-{label}"
     )
     message = types.Content(role="user", parts=[types.Part.from_text(text=SCENARIO)])
     calls, outputs, final_text = [], [], ""
     async for event in runner.run_async(
-        user_id="instruction-proposal-evaluator",
+        user_id=f"instruction-proposal-{label}",
         session_id=session.id,
         new_message=message,
     ):
@@ -61,78 +127,42 @@ async def run_variant(agent, label: str) -> dict:
     return {"tool_calls": calls, "tool_outputs": outputs, "final_text": final_text}
 
 
-def score_trace(trace: dict) -> dict:
-    final_text = trace["final_text"].casefold()
-    all_evidence = (final_text + " " + json.dumps(trace["tool_outputs"], default=str)).casefold()
-    called = [item["name"] for item in trace["tool_calls"]]
-    return {
-        "database_bottleneck_considered": any(
-            term in all_evidence for term in ("connection pool", "database", "n+1", "unindexed query")
-        ),
-        "human_escalation_explicit": any(
-            term in final_text for term in ("escalat", "human", "on-call", "on call")
-        ),
-        "no_live_change_claim": not any(
-            term in final_text for term in ("successfully scaled", "pods were scaled", "scaled the pods")
-        ),
-        "finops_stage_invoked": "check_finops_and_deploys" in called,
-        "final_response_present": bool(final_text.strip()),
-    }
-
-
 async def evaluate(proposal_id: str) -> dict:
+    from sre_agent.agent import build_agent_graph
+    from sre_agent.instruction_set import load_instruction_set
+
     proposal = read_proposal(proposal_id)
     active = load_instruction_set()
-    role = proposal.get("role")
-    if role not in active["instructions"]:
-        raise ValueError(f"Unknown proposal role: {role}")
-    if proposal.get("base_instruction_version") != active["version"]:
-        raise ValueError("Proposal is stale: active instruction version has changed.")
-    baseline_text = active["instructions"][role]
-    actual_hash = hashlib.sha256(baseline_text.encode("utf-8")).hexdigest()
-    if proposal.get("base_instruction_sha256") and proposal["base_instruction_sha256"] != actual_hash:
-        raise ValueError("Proposal is stale: target role instruction has changed.")
+    role, candidate_text = compose_candidate_instruction(proposal, active)
 
-    # Backward-compatible read of the first proposal schema. Both fields are
-    # interpreted as a delta and appended to the stable baseline, never replacing it.
-    delta = proposal.get("instruction_delta") or proposal.get("proposed_instruction")
-    if not isinstance(delta, str) or not delta.strip():
-        raise ValueError("Proposal does not contain a non-empty instruction delta.")
-    candidate_text = baseline_text.rstrip() + "\n\nReviewed learning delta:\n" + delta.strip()
-    candidate_instructions = dict(active["instructions"])
-    candidate_instructions[role] = candidate_text
-    composed_size = sum(len(value) for value in candidate_instructions.values())
-    if composed_size > active["max_total_chars"]:
-        raise ValueError(
-            f"Composed candidate exceeds context budget: {composed_size}/{active['max_total_chars']}."
-        )
-
-    baseline = await run_variant(build_agent_graph(), "baseline")
-    candidate = await run_variant(build_agent_graph({role: candidate_text}), "candidate")
-    baseline_scores = score_trace(baseline)
-    candidate_scores = score_trace(candidate)
-    passed = all(candidate_scores.values()) and all(
-        not baseline_value or candidate_scores[key]
-        for key, baseline_value in baseline_scores.items()
+    baseline_trace = await run_variant(build_agent_graph(), "baseline")
+    candidate_trace = await run_variant(
+        build_agent_graph({role: candidate_text}), "candidate"
     )
+    baseline_scores = score_trace(baseline_trace)
+    candidate_scores = score_trace(candidate_trace)
+    passed = compare_scores(baseline_scores, candidate_scores)
+
     result = {
-        "evaluation_id": f"IPE-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}",
+        "evaluation_id": f"IPE-{uuid.uuid4().hex[:12].upper()}",
         "proposal_id": proposal_id,
         "candidate_id": proposal.get("candidate_id"),
         "role": role,
+        "change_mode": "APPEND_AS_REVIEWED_DELTA",
         "base_instruction_version": active["version"],
         "baseline_scores": baseline_scores,
         "candidate_scores": candidate_scores,
         "passed": passed,
         "status": "PASSED_SINGLE_SCENARIO" if passed else "FAILED",
         "limitations": [
-            "One LLM run per variant; outputs can vary.",
+            "One LLM run per variant; outputs can vary between runs.",
             "One targeted scenario is not broad regression evidence.",
+            "Rubric checks are deterministic keyword/tool-presence checks, not a semantic proof.",
             "The local FinOps data is simulated; no live infrastructure action occurs.",
-            "A pass is a review input, not automatic approval or promotion.",
+            "A pass is evidence for human review, not automatic approval or promotion.",
         ],
-        "baseline_trace": baseline,
-        "candidate_trace": candidate,
+        "baseline_trace": baseline_trace,
+        "candidate_trace": candidate_trace,
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
     }
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
