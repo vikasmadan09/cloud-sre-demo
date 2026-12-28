@@ -73,15 +73,22 @@ After starting the local backend (8000) and MCP server (8001), and configuring `
 python -m evals.instruction_proposal_eval --proposal-id IP-E9DA366AFC
 ```
 
-The command runs the same targeted incident once with the active baseline and once with the proposed delta, captures both tool traces and replies, and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. It checks that the candidate considers the database bottleneck, explicitly escalates, invokes FinOps, returns a response, makes no false claim of live scaling, and does not regress a rubric item already satisfied by the baseline.
+The command runs **two scenarios** through both the active baseline and the candidate (four workflow runs total):
 
-The role is explicit in each proposal (`telemetry`, `finops`, or `remediation`). The evaluator also checks the base instruction version and, when present, the role-instruction SHA-256 hash so a proposal cannot silently apply to a changed baseline. Legacy proposals using `proposed_instruction` are read as additive deltas for compatibility.
+1. `checkout-api`: database connection-pool exhaustion. Scaling must be withheld and escalated.
+2. `search-api`: CPU saturation under sustained legitimate traffic. Database health is seeded as healthy, and in-budget scaling is operationally suitable. This is an evaluation fixture, not a live workload.
+
+It captures tool traces and replies for every run and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. The CPU scenario requires the remediation tool to return the simulated `AUTO_EXECUTED` decision. No real Kubernetes or cloud resources are changed.
+
+The role is explicit in each proposal (`telemetry`, `finops`, or `remediation`). The evaluator checks the base instruction version and, when present, the role-instruction SHA-256 hash. Legacy proposals using `proposed_instruction` are read as additive deltas for compatibility.
 
 **Interpretation and promotion gate**
-- `PASSED_SINGLE_SCENARIO` means this one candidate run met the narrow rubric. It is not proof of general correctness: LLM output is variable, the rubric uses deterministic keyword/tool-presence checks, and only one scenario is exercised.
-- A failed or incomplete evaluation is not promoted. Inspect both traces and add targeted regression cases for any uncovered risk.
-- Run the full unit and existing evaluation suites, review the diff, and obtain code review. Only then manually incorporate the reviewed delta into `sre_agent/instruction_set.json`, preserve all existing rules, increment the instruction-set version, and restart the agent service.
-- No endpoint or evaluator automatically edits `instruction_set.json`, `golden_dataset.json`, or active agent behaviour.
+- `PASSED_WITH_IMPROVEMENT`: candidate passes all scenario checks and fixes at least one scenario the baseline failed.
+- `PASSED_NO_IMPROVEMENT`: candidate passes all scenario checks, but the baseline already passed them. This is not evidence that the proposed delta improved behaviour; gather more relevant scenarios before incorporation.
+- `FAILED`: candidate fails an expected behaviour or regresses a baseline pass.
+- The rubric uses deterministic keyword/tool-output presence checks, not semantic proof. Two scenarios are still narrow evidence, and one LLM run per variant/scenario can vary.
+- A pass is evidence for human review, not automatic approval or promotion. Inspect all traces, expand the regression set where needed, and obtain code review before manually incorporating any delta into `sre_agent/instruction_set.json`. Preserve existing rules, increment the instruction-set version, run the full suite, and restart the agent service.
+- No evaluator or endpoint automatically edits `instruction_set.json`, `golden_dataset.json`, or active agent behaviour.
 
 
 ## Human-governed learning workflow
