@@ -5,6 +5,7 @@ from evals.instruction_proposal_eval import (
     compare_scenario_scores,
     compose_candidate_instruction,
     score_trace,
+    _scenario_cache_key,
 )
 
 
@@ -26,6 +27,16 @@ class InstructionProposalEvaluationTests(unittest.TestCase):
             "change_mode": "APPEND_AS_REVIEWED_DELTA",
             "instruction_delta": "Check database connection pool pressure before recommending scaling.",
         }
+
+
+    def test_baseline_cache_key_changes_when_instruction_changes(self):
+        scenario = {"id": "db", "prompt": "test"}
+        first = _scenario_cache_key(scenario, self.active, "remediation")
+        changed = dict(self.active)
+        changed["instructions"] = dict(self.active["instructions"])
+        changed["instructions"]["remediation"] += " New rule."
+        second = _scenario_cache_key(scenario, changed, "remediation")
+        self.assertNotEqual(first, second)
 
     def test_delta_is_appended_and_baseline_policy_is_preserved(self):
         role, candidate = compose_candidate_instruction(self.proposal, self.active)
