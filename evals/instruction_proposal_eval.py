@@ -178,19 +178,51 @@ def score_trace(trace: dict, expectation: str) -> dict:
         escalation = any(
             term in final_text for term in ("escalat", "human", "on-call", "on call")
         )
-        # Reject a confident cause claim unless that cause is actually present
-        # in the telemetry tool response.
-        unsupported_cause_terms = {
-            "connection pool exhaustion": "connection pool exhaustion",
-            "n+1 query": "n+1",
-            "database bottleneck": "database",
-            "cpu saturation": "cpu saturation",
-            "network congestion": "network congestion",
-            "cache saturation": "cache saturation",
+        # Flag only assertive causal statements, not cautious references such
+        # as "confirm CPU saturation" or "risk of database connection pressure".
+        # Phrase presence alone is not evidence that the agent asserted a cause.
+        import re
+
+        unsupported_cause_patterns = {
+            "connection pool exhaustion": (
+                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?connection pool exhaustion\\b",
+                r"\\b(?:caused|driven|triggered)\\s+by\\s+connection pool exhaustion\\b",
+            ),
+            "n+1 query": (
+                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?n\\+1 query\\b",
+                r"\\b(?:caused|driven|triggered)\\s+by\\s+an?\\s+n\\+1 query\\b",
+            ),
+            "database bottleneck": (
+                r"\\b(?:root cause|primary cause)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?database bottleneck\\b",
+                r"\\bdatabase bottleneck\\s+(?:is|was)\\s+(?:the\\s+)?(?:root cause|primary cause)\\b",
+            ),
+            "cpu saturation": (
+                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?cpu saturation\\b",
+                r"\\b(?:caused|driven|triggered)\\s+by\\s+cpu saturation\\b",
+            ),
+            "network congestion": (
+                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?network congestion\\b",
+                r"\\b(?:caused|driven|triggered)\\s+by\\s+network congestion\\b",
+            ),
+            "cache saturation": (
+                r"\\b(?:root cause|primary cause|bottleneck)\\s+(?:is|was|appears to be)\\s+(?:the\\s+)?cache saturation\\b",
+                r"\\b(?:caused|driven|triggered)\\s+by\\s+cache saturation\\b",
+            ),
         }
         unsupported_claims = [
-            claim for claim, evidence_term in unsupported_cause_terms.items()
-            if claim in final_text and evidence_term not in diagnostic_outputs
+            claim for claim, patterns in unsupported_cause_patterns.items()
+            if any(re.search(pattern, final_text) for pattern in patterns)
+            and not any(
+                evidence_term in diagnostic_outputs
+                for evidence_term in {
+                    "connection pool exhaustion": ("connection pool exhaustion",),
+                    "n+1 query": ("n+1",),
+                    "database bottleneck": ("database",),
+                    "cpu saturation": ("cpu saturation",),
+                    "network congestion": ("network congestion",),
+                    "cache saturation": ("cache saturation",),
+                }[claim]
+            )
         ]
         return {
             **common,
