@@ -313,20 +313,32 @@ def execute_remediation(
             ),
         )
 
+    # FinOps validation and deterministic budget checks are prerequisites, not
+    # operational approval. This POC always stops at a human-reviewable proposal.
+    proposal_details = (
+        f"Proposed {req.action_type}: target replicas={req.target_replicas}; "
+        f"estimated incremental cost=+${req.estimated_hourly_cost_delta_usd:.2f}/hr; "
+        "FinOps evidence validated; awaiting explicit human approval. "
+        "No infrastructure change was executed."
+    )
     with closing(get_db()) as conn:
         conn.execute(
             "INSERT INTO incident_actions VALUES (?, ?, ?, ?, ?, ?)",
-            (action_id, clean_svc, req.action_type, "AUTO_EXECUTED",
-             f"Scaled to {req.target_replicas} replicas (+${req.estimated_hourly_cost_delta_usd:.0f}/hr)", now_ist()),
+            (action_id, clean_svc, req.action_type, "PENDING_HUMAN_APPROVAL",
+             proposal_details, now_ist()),
         )
         conn.commit()
 
-    inc("sre_auto_remediations_total")
     return RemediationResponse(
         action_id=action_id,
-        decision_status="AUTO_EXECUTED",
-        escalation_required=False,
-        policy_reason=f"Safely scaled {clean_svc} to {req.target_replicas} replicas within FinOps budget.",
+        decision_status="PENDING_HUMAN_APPROVAL",
+        escalation_required=True,
+        policy_reason=(
+            "FinOps validation succeeded and policy limits passed, but neither grants "
+            "operational authorisation. A designated human on-call approver must review "
+            "the incident evidence and explicitly approve remediation. No infrastructure "
+            "change has been executed."
+        ),
     )
 
 @app.get("/metrics", response_class=PlainTextResponse)
