@@ -1,10 +1,8 @@
-"""Multi-scenario baseline-vs-candidate evaluation for a reviewed instruction delta.
+"""Baseline-vs-candidate evaluation for a reviewed instruction delta.
 
-Runs the same two incidents through baseline and candidate ADK workflows:
-(1) database connection-pool exhaustion, where scaling must be withheld;
-(2) CPU saturation under sustained traffic, where in-budget scaling is suitable.
-
-The evaluator records traces and classifies improvement; it never edits active instructions.
+Scenarios cover database connection-pool exhaustion, suitable CPU scaling, and
+incomplete telemetry where uncertainty must trigger escalation. The evaluator
+records traces and classifies improvement; it never edits active instructions.
 """
 import argparse
 import asyncio
