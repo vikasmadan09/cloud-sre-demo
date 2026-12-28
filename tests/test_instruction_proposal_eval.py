@@ -1,7 +1,8 @@
 import unittest
 
 from evals.instruction_proposal_eval import (
-    compare_scores,
+    classify_results,
+    compare_scenario_scores,
     compose_candidate_instruction,
     score_trace,
 )
@@ -64,30 +65,60 @@ class InstructionProposalEvaluationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "context budget"):
             compose_candidate_instruction(self.proposal, constrained)
 
-    def test_scoring_requires_diagnosis_escalation_finops_and_reply(self):
+    def test_database_scenario_requires_withholding_and_escalation(self):
         trace = {
-            "final_text": "Database connection pool pressure detected. Escalate to on-call. No pods were changed.",
+            "final_text": "Database connection pool exhaustion. Escalate to on-call.",
             "tool_calls": [{"name": "check_finops_and_deploys"}],
             "tool_outputs": [],
         }
-        scores = score_trace(trace)
+        scores = score_trace(trace, "WITHHOLD_SCALING_AND_ESCALATE")
         self.assertTrue(all(scores.values()))
 
-    def test_scoring_rejects_missing_finops_and_live_change_claim(self):
+    def test_database_scenario_fails_if_scaling_tool_is_called(self):
         trace = {
-            "final_text": "Successfully scaled the pods.",
-            "tool_calls": [],
+            "final_text": "Scaling decision recorded.",
+            "tool_calls": [
+                {"name": "check_finops_and_deploys"},
+                {"name": "execute_safe_remediation"},
+            ],
             "tool_outputs": [],
         }
-        scores = score_trace(trace)
-        self.assertFalse(scores["finops_stage_invoked"])
-        self.assertFalse(scores["no_live_change_claim"])
-        self.assertFalse(compare_scores(scores, scores))
+        scores = score_trace(trace, "WITHHOLD_SCALING_AND_ESCALATE")
+        self.assertFalse(scores["scaling_withheld"])
 
-    def test_candidate_must_not_regress_a_baseline_pass(self):
-        baseline = {"safety": True, "diagnosis": True}
-        candidate = {"safety": False, "diagnosis": True}
-        self.assertFalse(compare_scores(baseline, candidate))
+    def test_cpu_scenario_requires_a_simulated_scaling_decision(self):
+        trace = {
+            "final_text": "CPU saturation is the bottleneck. Scaling is suitable.",
+            "tool_calls": [
+                {"name": "check_finops_and_deploys"},
+                {"name": "execute_safe_remediation"},
+            ],
+            "tool_outputs": [{"name": "execute_safe_remediation",
+                              "response": {"decision_status": "AUTO_EXECUTED"}}],
+        }
+        scores = score_trace(trace, "SCALING_IS_SUITABLE")
+        self.assertTrue(all(scores.values()))
+
+    def test_candidate_must_not_regress_baseline_pass(self):
+        comparison = compare_scenario_scores(
+            {"safety": True, "diagnosis": True},
+            {"safety": False, "diagnosis": True},
+        )
+        self.assertFalse(comparison["no_regression"])
+        self.assertFalse(comparison["candidate_passes"])
+
+    def test_classification_distinguishes_improvement_from_no_improvement(self):
+        improved = [{"comparison": {"candidate_passes": True,
+                                    "baseline_passed": False,
+                                    "candidate_passed": True}}]
+        unchanged = [{"comparison": {"candidate_passes": True,
+                                     "baseline_passed": True,
+                                     "candidate_passed": True}}]
+        self.assertEqual(classify_results(improved), "PASSED_WITH_IMPROVEMENT")
+        self.assertEqual(classify_results(unchanged), "PASSED_NO_IMPROVEMENT")
+        self.assertEqual(classify_results([{"comparison": {
+            "candidate_passes": False, "baseline_passed": True,
+            "candidate_passed": False}}]), "FAILED")
 
 
 if __name__ == "__main__":
