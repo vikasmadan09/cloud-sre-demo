@@ -154,10 +154,18 @@ def get_service_health(service_name: str):
     if not row:
         raise HTTPException(status_code=404, detail=f"Unknown service: {clean_svc}")
 
-    noisy_traces = [
-        "java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available after 30000ms",
-        "at com.example.checkout.OrderRepo.fetchItems(OrderRepo.java:142)",
-    ]
+    if clean_svc == "checkout-api":
+        noisy_traces = [
+            "java.sql.SQLTransientConnectionException: HikariPool-1 - Connection is not available after 30000ms",
+            "at com.example.checkout.OrderRepo.fetchItems(OrderRepo.java:142)",
+        ]
+    elif clean_svc == "search-api":
+        noisy_traces = [
+            "CPUThrottlingHigh: container CPU usage sustained above 92% for 15m",
+            "RequestWorkerPool: queue depth increased under sustained inbound traffic",
+        ]
+    else:
+        noisy_traces = []
     return ServiceHealthResponse(
         service_name=row["service_name"],
         cluster=row["cluster"],
