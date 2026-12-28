@@ -70,15 +70,15 @@ The proposal evaluator compares the current role instruction with a candidate fo
 After starting the local backend (8000) and MCP server (8001), and configuring `GOOGLE_API_KEY`, run:
 
 ```bash
-python -m evals.instruction_proposal_eval --proposal-id IP-E9DA366AFC
+python -m evals.instruction_proposal_eval --proposal-id IP-E9DA366AFC --scenario database_pool_exhaustion
 ```
 
-The command runs **two scenarios** through both the active baseline and the candidate (four workflow runs total):
+The evaluator supports scenario-selective runs. Start with one scenario to limit model usage:
 
 1. `checkout-api`: database connection-pool exhaustion. Scaling must be withheld and escalated.
 2. `search-api`: CPU saturation under sustained legitimate traffic. Database health is seeded as healthy, and in-budget scaling is operationally suitable. This is an evaluation fixture, not a live workload.
 
-It captures tool traces and replies for every run and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. The CPU scenario requires the remediation tool to return the simulated `AUTO_EXECUTED` decision. No real Kubernetes or cloud resources are changed.
+It captures tool traces and replies and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. Each selected scenario runs a baseline and candidate workflow. Baseline traces are cached in `evals/.instruction_proposal_baseline_cache.json` using the scenario prompt and active instruction hash, so repeat evaluations normally run only the candidate. Add `--scenario cpu_saturation_scaling_suitable` to evaluate the CPU case, or omit `--scenario` to run both. Use `--refresh-baseline` to deliberately rerun baseline workflows. The CPU scenario requires the remediation tool to return the simulated `AUTO_EXECUTED` decision. No real Kubernetes or cloud resources are changed. The first full run can require up to four workflows; a single selected scenario with no cached baseline requires two, and repeat runs require one.
 
 The role is explicit in each proposal (`telemetry`, `finops`, or `remediation`). The evaluator checks the base instruction version and, when present, the role-instruction SHA-256 hash. Legacy proposals using `proposed_instruction` are read as additive deltas for compatibility.
 
