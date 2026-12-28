@@ -128,7 +128,7 @@ class LearningLoopTests(unittest.TestCase):
         data = load_instruction_set()
         total = sum(len(value) for value in data["instructions"].values())
         self.assertLessEqual(total, data["max_total_chars"])
-        self.assertEqual(data["version"], "1.0.0")
+        self.assertEqual(data["version"], "1.1.0")
 
     def test_instruction_proposal_requires_approved_instruction_candidate(self):
         candidate = learning_loop.create_candidate(
