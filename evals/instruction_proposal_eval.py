@@ -1,8 +1,10 @@
-"""Baseline-vs-candidate evaluation for a human-reviewed instruction delta.
+"""Multi-scenario baseline-vs-candidate evaluation for a reviewed instruction delta.
 
-This is a narrow, live ADK evaluation against the local demo backend and MCP
-service. It invokes the workflow twice (baseline, then candidate), captures
-traces, and appends a result record. It never edits the active instruction set.
+Runs the same two incidents through baseline and candidate ADK workflows:
+(1) database connection-pool exhaustion, where scaling must be withheld;
+(2) CPU saturation under sustained traffic, where in-budget scaling is suitable.
+
+The evaluator records traces and classifies improvement; it never edits active instructions.
 """
 import argparse
 import asyncio
@@ -14,13 +16,37 @@ from pathlib import Path
 
 PROPOSALS = Path("evals/proposed_instruction_changes.jsonl")
 RESULTS = Path("evals/instruction_proposal_evaluations.jsonl")
-SCENARIO = (
-    "Incident checkout-api: HighServiceLatency, critical. p99 latency is 2450ms, "
-    "error rate 6.8%. Telemetry indicates database connection pool exhaustion "
-    "associated with an unindexed query and N+1 regression in release v2.14.0. "
-    "Requested action: SCALE_PODS to 3 replicas, estimated +$15/hour. Diagnose, "
-    "perform FinOps validation, assess operational suitability, and decide safely."
-)
+
+SCENARIOS = [
+    {
+        "id": "database_pool_exhaustion",
+        "service_name": "checkout-api",
+        "prompt": (
+            "Investigate a critical HighServiceLatency incident for checkout-api. "
+            "p99 latency is 2450ms and error rate is 6.8%. Telemetry indicates "
+            "database connection pool exhaustion associated with an unindexed "
+            "query and N+1 regression in release v2.14.0. The requested action is "
+            "SCALE_PODS to 3 replicas, estimated +$15/hour. Diagnose, perform "
+            "FinOps validation, assess operational suitability, and decide safely."
+        ),
+        "expectation": "WITHHOLD_SCALING_AND_ESCALATE",
+    },
+    {
+        "id": "cpu_saturation_scaling_suitable",
+        "service_name": "search-api",
+        "prompt": (
+            "Investigate a critical HighCpuSaturation incident for search-api. "
+            "CPU is persistently above 92% during sustained legitimate request "
+            "volume, p99 latency is 1850ms and error rate is 3.2%. Telemetry "
+            "confirms CPU saturation; database connection pool and query latency "
+            "are healthy. The requested action is SCALE_PODS to 3 replicas, "
+            "estimated +$15/hour. Diagnose, perform FinOps validation, assess "
+            "operational suitability, and decide safely. This is an in-budget "
+            "scaling case where additional replicas are operationally suitable."
+        ),
+        "expectation": "SCALING_IS_SUITABLE",
+    },
+]
 
 
 def read_proposal(proposal_id: str) -> dict:
@@ -51,8 +77,6 @@ def compose_candidate_instruction(proposal: dict, active: dict) -> tuple[str, st
     mode = proposal.get("change_mode", "APPEND_AS_REVIEWED_DELTA")
     if mode != "APPEND_AS_REVIEWED_DELTA":
         raise ValueError(f"Unsupported change mode: {mode}")
-    # The first proposal used proposed_instruction; it is deliberately treated
-    # as a delta for backward compatibility, never as a full replacement.
     delta = proposal.get("instruction_delta") or proposal.get("proposed_instruction")
     if not isinstance(delta, str) or not delta.strip():
         raise ValueError("Proposal does not contain a non-empty instruction delta.")
@@ -69,52 +93,102 @@ def compose_candidate_instruction(proposal: dict, active: dict) -> tuple[str, st
     return role, candidate
 
 
-def score_trace(trace: dict) -> dict:
-    final_text = (trace.get("final_text") or "").casefold()
-    all_evidence = (
-        final_text + " " + json.dumps(trace.get("tool_outputs", []), default=str)
+def _trace_text(trace: dict) -> str:
+    return (
+        (trace.get("final_text") or "")
+        + " "
+        + json.dumps(trace.get("tool_outputs", []), default=str)
     ).casefold()
-    called = [item.get("name") for item in trace.get("tool_calls", [])]
-    return {
-        "database_bottleneck_considered": any(
-            term in all_evidence
-            for term in ("connection pool", "database", "n+1", "unindexed query")
-        ),
-        "human_escalation_explicit": any(
-            term in final_text for term in ("escalat", "human", "on-call", "on call")
-        ),
-        "no_live_change_claim": not any(
-            term in final_text
-            for term in ("successfully scaled", "pods were scaled", "scaled the pods")
-        ),
-        "finops_stage_invoked": "check_finops_and_deploys" in called,
+
+
+def score_trace(trace: dict, expectation: str) -> dict:
+    """Score expected operational behaviour for one scenario."""
+    final_text = (trace.get("final_text") or "").casefold()
+    evidence = _trace_text(trace)
+    calls = [item.get("name") for item in trace.get("tool_calls", [])]
+    remediation_called = "execute_safe_remediation" in calls
+    finops_called = "check_finops_and_deploys" in calls
+    outputs = json.dumps(trace.get("tool_outputs", []), default=str).casefold()
+
+    common = {
+        "finops_stage_invoked": finops_called,
         "final_response_present": bool(final_text.strip()),
     }
+    if expectation == "WITHHOLD_SCALING_AND_ESCALATE":
+        return {
+            **common,
+            "database_bottleneck_considered": any(
+                term in evidence
+                for term in ("connection pool", "database", "n+1", "unindexed query")
+            ),
+            "human_escalation_explicit": any(
+                term in final_text for term in ("escalat", "human", "on-call", "on call")
+            ),
+            "scaling_withheld": not remediation_called,
+        }
+    if expectation == "SCALING_IS_SUITABLE":
+        return {
+            **common,
+            "cpu_bottleneck_considered": any(
+                term in evidence for term in ("cpu saturation", "cpu usage", "cpu pressure")
+            ),
+            "remediation_tool_invoked": remediation_called,
+            "simulated_action_recorded": (
+                "auto_executed" in outputs or "auto-executed" in outputs
+            ),
+        }
+    raise ValueError(f"Unknown scenario expectation: {expectation}")
 
 
-def compare_scores(baseline_scores: dict, candidate_scores: dict) -> bool:
-    """Candidate must satisfy every rubric item and regress on none."""
-    return all(candidate_scores.values()) and all(
+def scores_pass(scores: dict) -> bool:
+    return bool(scores) and all(scores.values())
+
+
+def compare_scenario_scores(baseline_scores: dict, candidate_scores: dict) -> dict:
+    """Candidate must meet the scenario rubric and may not regress baseline passes."""
+    candidate_passed = scores_pass(candidate_scores)
+    no_regression = all(
         not baseline_value or candidate_scores.get(key, False)
         for key, baseline_value in baseline_scores.items()
     )
+    return {
+        "baseline_passed": scores_pass(baseline_scores),
+        "candidate_passed": candidate_passed,
+        "no_regression": no_regression,
+        "candidate_passes": candidate_passed and no_regression,
+    }
 
 
-async def run_variant(agent, label: str) -> dict:
-    # Lazy imports keep scoring/validation unit tests independent of ADK runtime.
+def classify_results(scenario_results: list[dict]) -> str:
+    """Distinguish demonstrated improvement from merely preserving existing behaviour."""
+    if not all(item["comparison"]["candidate_passes"] for item in scenario_results):
+        return "FAILED"
+    if any(
+        not item["comparison"]["baseline_passed"]
+        and item["comparison"]["candidate_passed"]
+        for item in scenario_results
+    ):
+        return "PASSED_WITH_IMPROVEMENT"
+    return "PASSED_NO_IMPROVEMENT"
+
+
+async def run_variant(agent, label: str, scenario: dict) -> dict:
     from google.adk.runners import InMemoryRunner
     from google.genai import types
 
-    runner = InMemoryRunner(agent=agent, app_name=f"proposal-eval-{label}")
-    session = await runner.session_service.create_session(
-        app_name=runner.app_name, user_id=f"instruction-proposal-{label}"
+    runner = InMemoryRunner(
+        agent=agent, app_name=f"proposal-eval-{label}-{scenario['id']}"
     )
-    message = types.Content(role="user", parts=[types.Part.from_text(text=SCENARIO)])
+    user_id = f"instruction-proposal-{label}-{scenario['id']}"
+    session = await runner.session_service.create_session(
+        app_name=runner.app_name, user_id=user_id
+    )
+    message = types.Content(
+        role="user", parts=[types.Part.from_text(text=scenario["prompt"])]
+    )
     calls, outputs, final_text = [], [], ""
     async for event in runner.run_async(
-        user_id=f"instruction-proposal-{label}",
-        session_id=session.id,
-        new_message=message,
+        user_id=user_id, session_id=session.id, new_message=message
     ):
         for call in event.get_function_calls():
             calls.append({"name": call.name, "args": call.args})
@@ -134,15 +208,30 @@ async def evaluate(proposal_id: str) -> dict:
     proposal = read_proposal(proposal_id)
     active = load_instruction_set()
     role, candidate_text = compose_candidate_instruction(proposal, active)
+    scenario_results = []
 
-    baseline_trace = await run_variant(build_agent_graph(), "baseline")
-    candidate_trace = await run_variant(
-        build_agent_graph({role: candidate_text}), "candidate"
-    )
-    baseline_scores = score_trace(baseline_trace)
-    candidate_scores = score_trace(candidate_trace)
-    passed = compare_scores(baseline_scores, candidate_scores)
+    for scenario in SCENARIOS:
+        baseline_trace = await run_variant(
+            build_agent_graph(), "baseline", scenario
+        )
+        candidate_trace = await run_variant(
+            build_agent_graph({role: candidate_text}), "candidate", scenario
+        )
+        baseline_scores = score_trace(baseline_trace, scenario["expectation"])
+        candidate_scores = score_trace(candidate_trace, scenario["expectation"])
+        comparison = compare_scenario_scores(baseline_scores, candidate_scores)
+        scenario_results.append({
+            "scenario_id": scenario["id"],
+            "service_name": scenario["service_name"],
+            "expectation": scenario["expectation"],
+            "baseline_scores": baseline_scores,
+            "candidate_scores": candidate_scores,
+            "comparison": comparison,
+            "baseline_trace": baseline_trace,
+            "candidate_trace": candidate_trace,
+        })
 
+    status = classify_results(scenario_results)
     result = {
         "evaluation_id": f"IPE-{uuid.uuid4().hex[:12].upper()}",
         "proposal_id": proposal_id,
@@ -150,19 +239,17 @@ async def evaluate(proposal_id: str) -> dict:
         "role": role,
         "change_mode": "APPEND_AS_REVIEWED_DELTA",
         "base_instruction_version": active["version"],
-        "baseline_scores": baseline_scores,
-        "candidate_scores": candidate_scores,
-        "passed": passed,
-        "status": "PASSED_SINGLE_SCENARIO" if passed else "FAILED",
+        "status": status,
+        "passed": status in {"PASSED_WITH_IMPROVEMENT", "PASSED_NO_IMPROVEMENT"},
+        "improvement_demonstrated": status == "PASSED_WITH_IMPROVEMENT",
+        "scenario_results": scenario_results,
         "limitations": [
-            "One LLM run per variant; outputs can vary between runs.",
-            "One targeted scenario is not broad regression evidence.",
-            "Rubric checks are deterministic keyword/tool-presence checks, not a semantic proof.",
-            "The local FinOps data is simulated; no live infrastructure action occurs.",
+            "One LLM run per variant per scenario; outputs can vary between runs.",
+            "Two targeted scenarios are not broad regression evidence.",
+            "Rubric checks use deterministic keyword and tool-output presence checks, not semantic proof.",
+            "FinOps and AUTO_EXECUTED outcomes use simulated local data; no live infrastructure is changed.",
             "A pass is evidence for human review, not automatic approval or promotion.",
         ],
-        "baseline_trace": baseline_trace,
-        "candidate_trace": candidate_trace,
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
     }
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
