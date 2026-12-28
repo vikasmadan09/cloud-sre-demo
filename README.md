@@ -6,7 +6,37 @@ A personal architecture sandbox exploring how monitoring events can trigger agen
 
 This is an established industry problem, not a claim of a novel or production-ready autonomous SRE platform. The focus is the architecture: event-driven execution, specialised agents, policy boundaries, failure handling, human escalation and evaluation.
 
-## Target event-driven workflow
+## Implemented event-driven workflow
+
+The current local path is integrated end to end: a Kubernetes workload is scraped by Prometheus, an alert is delivered by Alertmanager to FastAPI, and the receiver invokes the Google ADK workflow. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the detailed diagrams, component responsibilities and limitations.
+
+```mermaid
+flowchart TD
+    K8S["Kubernetes: search-api"] --> SM["ServiceMonitor"]
+    SM --> PROM["Prometheus"]
+    PROM --> RULE["PrometheusRule: sustained CPU condition"]
+    RULE --> AM["Alertmanager"]
+    AC["AlertmanagerConfig"] --> AM
+    AM -->|"Webhook POST"| RX["FastAPI Event Receiver"]
+    RX -->|"parse, deduplicate, persist"| DB[("SQLite incident ledger")]
+    RX -->|"BackgroundTasks"| RUN["Google ADK Runner"]
+    RUN --> SEQ["SequentialAgent"]
+    SEQ --> TA["Telemetry Agent"]
+    TA -->|"MCP tool"| MCP["FastMCP server"]
+    MCP -->|"PromQL"| PROM
+    SEQ --> FA["FinOps Agent"]
+    FA -->|"MCP tool"| MCP
+    MCP -->|"validate"| BE["FastAPI policy backend"]
+    BE --> FDB[("Simulated FinOps data")]
+    SEQ --> RA["Remediation Agent"]
+    RA -->|"MCP tool"| MCP
+    MCP -->|"decision request"| BE
+    BE --> GUARD["Deterministic guardrails"]
+    GUARD --> PEND["PENDING_HUMAN_APPROVAL"]
+    PEND --> HUMAN["External human on-call review"]
+```
+
+## Event-driven workflow details
 
 1. **Detection:** a Kubernetes monitoring rule detects a sustained service-health condition.
 2. **Event delivery:** Prometheus Alertmanager sends a webhook to the FastAPI event receiver.
@@ -21,24 +51,27 @@ The Runner is the agent execution engine; it is not the monitoring trigger. Aler
 
 ## Current implementation status
 
-**Implemented in this branch**
+**Implemented and locally exercised in this branch**
 - Existing three-stage Google ADK sequential agent workflow.
 - Programmatic Runner.run_async service with a separate ADK session per incident.
 - FastAPI Alertmanager webhook receiver with firing-alert parsing, incident IDs, duplicate suppression and asynchronous background execution.
 - Incident status/result ledger in local SQLite.
 - Optional shared-token check for webhook requests.
 - MCP tools for telemetry, FinOps validation and remediation decisions.
+- Live Prometheus CPU and pod-readiness telemetry for the monitored search-api workload; latency remains unavailable when meaningful application-route histogram samples are absent.
+- Local kind workload, Prometheus ServiceMonitor/PrometheusRule and AlertmanagerConfig webhook integration.
+- End-to-end firing alert → FastAPI receiver → ADK Runner → MCP tools → guarded decision path exercised locally.
 - Backend-issued, five-minute, service-bound, single-use FinOps validation references.
 - Backend rejection of missing, expired, replayed or wrong-service evidence.
 - Deterministic cost/replica caps and a backend-enforced human-approval gate for every scaling proposal and rollback.
 - Alert payload unit tests and backend policy tests.
 
-**Still to integrate and validate locally**
-- A real local Kubernetes cluster and sample workload.
-- Prometheus scraping actual workload metrics.
-- Alertmanager rule evaluation and webhook delivery from that cluster.
-- Connecting Prometheus-derived service metrics to the telemetry tool rather than the current seeded SQLite health data.
-- Running the full webhook → Runner → MCP → decision path with a live Gemini-backed ADK execution.
+**Not implemented / future work**
+- Durable queueing and recovery if the event receiver process stops.
+- Persistent ADK session storage and production-grade identity/access controls.
+- Production paging, deployment, monitoring and availability controls.
+- Live provider billing/pricing integration or live cloud remediation.
+- A human approval endpoint and post-approval execution workflow.
 
 ## FinOps boundary
 
@@ -164,4 +197,4 @@ python evals/closed_loop_eval.py
 
 ## Explicit limitations
 
-This remains a local architecture POC. It does not yet have production identity, durable distributed event/session storage, a queue/broker, production paging, live cloud billing integration, live Kubernetes remediation, or production availability/security controls. The local Kubernetes/Prometheus alerting path is integrated, but telemetry diagnosis still uses seeded SQLite data rather than querying Prometheus directly. FinOps data is also simulated.
+This remains a local architecture POC. It does not yet have production identity, durable distributed event/session storage, a queue/broker, production paging, live cloud billing integration, live Kubernetes remediation, or production availability/security controls. The local kind Kubernetes/Prometheus/Alertmanager path is integrated, and the telemetry MCP tool queries live Prometheus metrics for the monitored search-api workload. The current telemetry scope is intentionally narrow; it does not claim general-purpose service discovery or a configured user-facing latency SLO. FinOps inputs remain simulated in the local backend.
