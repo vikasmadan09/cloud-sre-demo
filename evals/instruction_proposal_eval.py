@@ -283,7 +283,7 @@ async def evaluate(proposal_id: str, scenario_ids: list[str] | None = None) -> d
         "evaluated_at": datetime.now(timezone.utc).isoformat()}
     RESULTS.parent.mkdir(parents=True, exist_ok=True)
     with RESULTS.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps(result, sort_keys=True, default=str) + "\\n")
+        stream.write(json.dumps(result, sort_keys=True, default=str) + "\n")
     return result
 
 
