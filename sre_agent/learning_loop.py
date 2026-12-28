@@ -327,8 +327,15 @@ def propose_instruction_change(candidate_id: str, *, role: str,
     if not instruction_text.strip():
         raise ValueError("instruction_text cannot be empty")
     active = load_instruction_set()
+    # Proposals are additive deltas. Budget the composed instruction, not
+    # the delta as though it replaced the stable role policy.
+    composed_role_instruction = (
+        active["instructions"][role].rstrip()
+        + "\\n\\nReviewed learning delta:\\n"
+        + instruction_text.strip()
+    )
     total = sum(
-        len(instruction_text if key == role else value)
+        len(composed_role_instruction if key == role else value)
         for key, value in active["instructions"].items()
     )
     if total > active["max_total_chars"]:
