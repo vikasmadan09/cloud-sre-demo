@@ -97,6 +97,9 @@ def init_db() -> None:
             ("auth-gateway", "gke-prod-ap-south1", "HEALTHY", 48.0, 0.05, 22.0, 22.0,
              "v1.9.2 (stable 14d)",
              "All SLOs green (p99 < 100ms, error rate < 0.1%)."),
+            ("search-api", "gke-prod-ap-south1", "DEGRADED", 1850.0, 3.2, 30.0, 28.0,
+             "v3.8.1 stable; sustained legitimate request volume",
+             "CPU saturation above 92% under sustained legitimate traffic; database connection pool and query latency are healthy."),
         ]
         cur.executemany("INSERT OR IGNORE INTO services VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", seed)
         conn.commit()
