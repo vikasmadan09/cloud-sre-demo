@@ -46,11 +46,12 @@ class FinOpsEvidenceGuardrailTests(unittest.TestCase):
         self.assertEqual(result["decision_status"], "BLOCKED_FINOPS_VALIDATION_REQUIRED")
         self.assertTrue(result["escalation_required"])
 
-    def test_valid_reference_allows_policy_compliant_scaling_once(self):
+    def test_valid_reference_creates_proposal_and_still_requires_human_approval(self):
         ref = self.issue_ref()
         first = self.remediate(ref=ref)
         second = self.remediate(ref=ref)
-        self.assertEqual(first["decision_status"], "AUTO_EXECUTED")
+        self.assertEqual(first["decision_status"], "PENDING_HUMAN_APPROVAL")
+        self.assertTrue(first["escalation_required"])
         self.assertEqual(second["decision_status"], "BLOCKED_FINOPS_VALIDATION_INVALID")
 
     def test_reference_is_bound_to_service(self):
