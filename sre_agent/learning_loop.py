@@ -331,7 +331,7 @@ def propose_instruction_change(candidate_id: str, *, role: str,
     # the delta as though it replaced the stable role policy.
     composed_role_instruction = (
         active["instructions"][role].rstrip()
-        + "\\n\\nReviewed learning delta:\\n"
+        + "\n\nReviewed learning delta:\n"
         + instruction_text.strip()
     )
     total = sum(
