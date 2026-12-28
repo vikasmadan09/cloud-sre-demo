@@ -43,10 +43,11 @@ class FinOpsEvidenceTests(unittest.TestCase):
         self.assertEqual(result.decision_status, "BLOCKED_FINOPS_VALIDATION_REQUIRED")
         self.assertTrue(result.escalation_required)
 
-    def test_valid_service_bound_evidence_allows_in_policy_action(self):
+    def test_valid_finops_evidence_only_creates_human_approval_proposal(self):
         ref = self.issue_ref()
         result = self.remediate(ref=ref)
-        self.assertEqual(result.decision_status, "AUTO_EXECUTED")
+        self.assertEqual(result.decision_status, "PENDING_HUMAN_APPROVAL")
+        self.assertTrue(result.escalation_required)
 
     def test_evidence_for_another_service_is_rejected(self):
         ref = self.issue_ref("checkout-api")
@@ -67,7 +68,7 @@ class FinOpsEvidenceTests(unittest.TestCase):
         ref = self.issue_ref()
         first = self.remediate(ref=ref)
         second = self.remediate(ref=ref)
-        self.assertEqual(first.decision_status, "AUTO_EXECUTED")
+        self.assertEqual(first.decision_status, "PENDING_HUMAN_APPROVAL")
         self.assertEqual(second.decision_status, "BLOCKED_FINOPS_VALIDATION_INVALID")
 
     def test_budget_guardrail_still_applies_after_validation(self):
@@ -75,7 +76,7 @@ class FinOpsEvidenceTests(unittest.TestCase):
         result = self.remediate(service="ml-inference-svc", ref=ref, cost=180.0, replicas=12)
         self.assertEqual(result.decision_status, "BLOCKED_FINOPS_BUDGET_CAP")
 
-    def test_cpu_saturation_fixture_has_consistent_telemetry_and_allows_in_budget_scaling(self):
+    def test_cpu_saturation_fixture_has_consistent_telemetry_but_still_requires_human_approval(self):
         from fastapi.testclient import TestClient
 
         with TestClient(backend.app) as client:
@@ -88,13 +89,14 @@ class FinOpsEvidenceTests(unittest.TestCase):
 
         ref = self.issue_ref("search-api")
         result = self.remediate(service="search-api", ref=ref, cost=15.0, replicas=3)
-        self.assertEqual(result.decision_status, "AUTO_EXECUTED")
+        self.assertEqual(result.decision_status, "PENDING_HUMAN_APPROVAL")
+        self.assertTrue(result.escalation_required)
 
     def test_concurrent_replay_has_only_one_winner(self):
         ref = self.issue_ref()
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: self.remediate(ref=ref).decision_status, range(2)))
-        self.assertEqual(results.count("AUTO_EXECUTED"), 1)
+        self.assertEqual(results.count("PENDING_HUMAN_APPROVAL"), 1)
         self.assertEqual(results.count("BLOCKED_FINOPS_VALIDATION_INVALID"), 1)
 
 
