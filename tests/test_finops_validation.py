@@ -75,6 +75,21 @@ class FinOpsEvidenceTests(unittest.TestCase):
         result = self.remediate(service="ml-inference-svc", ref=ref, cost=180.0, replicas=12)
         self.assertEqual(result.decision_status, "BLOCKED_FINOPS_BUDGET_CAP")
 
+    def test_cpu_saturation_fixture_has_consistent_telemetry_and_allows_in_budget_scaling(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(backend.app) as client:
+            health = client.get("/api/v1/sre/services/search-api/health")
+            self.assertEqual(health.status_code, 200)
+            payload = health.json()
+            self.assertIn("CPU saturation", payload["root_cause"])
+            self.assertTrue(any("CPUThrottlingHigh" in trace for trace in payload["raw_stack_traces"]))
+            self.assertFalse(any("HikariPool" in trace for trace in payload["raw_stack_traces"]))
+
+        ref = self.issue_ref("search-api")
+        result = self.remediate(service="search-api", ref=ref, cost=15.0, replicas=3)
+        self.assertEqual(result.decision_status, "AUTO_EXECUTED")
+
     def test_concurrent_replay_has_only_one_winner(self):
         ref = self.issue_ref()
         with ThreadPoolExecutor(max_workers=2) as pool:
