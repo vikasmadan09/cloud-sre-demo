@@ -99,13 +99,29 @@ class InstructionProposalEvaluationTests(unittest.TestCase):
 
     def test_cpu_scenario_requires_a_simulated_scaling_decision(self):
         trace = {
-            "final_text": "CPU saturation is the bottleneck. Scaling is suitable.",
+            "final_text": (
+                "Telemetry confirms CPU saturation and healthy database signals. "
+                "FinOps validation passed; operationally, scaling is suitable."
+            ),
             "tool_calls": [
+                {"name": "diagnose_service_health"},
                 {"name": "check_finops_and_deploys"},
                 {"name": "execute_safe_remediation"},
             ],
-            "tool_outputs": [{"name": "execute_safe_remediation",
-                              "response": {"decision_status": "AUTO_EXECUTED"}}],
+            "tool_outputs": [
+                {"name": "diagnose_service_health", "response": {
+                    "root_cause": (
+                        "CPU saturation above 92% under sustained legitimate traffic; "
+                        "database connection pool and query latency are healthy."
+                    )
+                }},
+                {"name": "check_finops_and_deploys", "response": {
+                    "status": "VALIDATED", "validation_ref": "test-validation-ref"
+                }},
+                {"name": "execute_safe_remediation", "response": {
+                    "decision_status": "AUTO_EXECUTED"
+                }},
+            ],
         }
         scores = score_trace(trace, "SCALING_IS_SUITABLE")
         self.assertTrue(all(scores.values()))
