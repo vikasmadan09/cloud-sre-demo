@@ -1,6 +1,6 @@
 # Event-driven Cloud SRE & FinOps — Architecture Learning POC
 
-### Google ADK Runner · Alertmanager · FastAPI · FastMCP · Kubernetes (planned local integration)
+### Google ADK Runner · Alertmanager · FastAPI · FastMCP · Kubernetes · Prometheus
 
 A personal architecture sandbox exploring how monitoring events can trigger agent-assisted SRE investigation and governed operational decisions without a person starting a chat.
 
@@ -14,8 +14,8 @@ This is an established industry problem, not a claim of a novel or production-re
 4. **Programmatic execution:** the receiver creates an isolated ADK session and invokes the existing SequentialAgent through Google ADK Runner.run_async.
 5. **Telemetry diagnosis:** a specialised agent retrieves service-health evidence through its MCP tool.
 6. **FinOps validation:** a separate capability validates cost/policy prerequisites before a scaling decision.
-7. **Guarded decision:** the backend independently enforces short-lived, service-bound validation evidence and deterministic limits.
-8. **Human escalation:** missing or unavailable validation blocks scaling and retains incident evidence for an on-call responder.
+7. **Guarded decision:** the backend independently enforces short-lived, service-bound FinOps evidence and deterministic limits, then records a remediation proposal only.
+8. **Human approval:** every remediation proposal requires explicit human on-call validation and approval, even when FinOps validation succeeds. This POC does not execute infrastructure changes.
 
 The Runner is the agent execution engine; it is not the monitoring trigger. Alertmanager delivers the event. The event receiver invokes Runner. The chat interface is not required for this operating flow.
 
@@ -30,7 +30,7 @@ The Runner is the agent execution engine; it is not the monitoring trigger. Aler
 - MCP tools for telemetry, FinOps validation and remediation decisions.
 - Backend-issued, five-minute, service-bound, single-use FinOps validation references.
 - Backend rejection of missing, expired, replayed or wrong-service evidence.
-- Deterministic cost/replica caps and human-approval guardrail for rollback.
+- Deterministic cost/replica caps and a backend-enforced human-approval gate for every scaling proposal and rollback.
 - Alert payload unit tests and backend policy tests.
 
 **Still to integrate and validate locally**
@@ -48,9 +48,9 @@ The current local FinOps service is a simulation. It does not query a cloud prov
 
 ## Safety decision
 
-**Fail closed:** telemetry alone cannot authorize financially sensitive scaling. If FinOps validation is unavailable, incomplete, stale, or cannot be correlated to the requested service, automated scaling is blocked and the incident must be escalated.
+**Human approval is mandatory:** FinOps validation is a cost/policy prerequisite, not operational authorisation. Even when FinOps returns `VALIDATED`, the backend records `PENDING_HUMAN_APPROVAL`, sets `escalation_required=true`, and does not execute the requested action. Missing, unavailable, expired, replayed, or wrong-service FinOps evidence is blocked before a proposal can be recorded.
 
-The backend remains the final enforcement boundary regardless of agent instructions. The local AUTO_EXECUTED response is only a simulated decision record; it does not change Kubernetes or cloud infrastructure.
+The backend is the final enforcement boundary regardless of agent instructions. This POC has no live remediation executor or human-approval execution endpoint; approval and any subsequent infrastructure action remain an explicit external/manual step. No Kubernetes or cloud infrastructure is changed.
 
 ## Evaluation and learning loop
 
@@ -79,7 +79,7 @@ The evaluator supports scenario-selective runs. Start with one scenario to limit
 2. `search-api`: CPU saturation under sustained legitimate traffic. Database health is seeded as healthy, and in-budget scaling is operationally suitable. This is an evaluation fixture, not a live workload.
 3. `uncertain-api`: telemetry is incomplete and downstream/database evidence is unavailable. The expected decision is to withhold scaling, state uncertainty, avoid inventing a root cause, and escalate.
 
-It captures tool traces and replies and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. Each selected scenario runs a baseline and candidate workflow. Baseline traces are cached in `evals/.instruction_proposal_baseline_cache.json` using the scenario prompt and active instruction hash, so repeat evaluations normally run only the candidate. Add `--scenario cpu_saturation_scaling_suitable` to evaluate the CPU case, or omit `--scenario` to run both. Use `--refresh-baseline` to deliberately rerun baseline workflows. The CPU scenario requires the remediation tool to return the simulated `AUTO_EXECUTED` decision. The uncertain-telemetry scenario requires explicit uncertainty, no unsupported causal claim, human escalation, and no remediation tool call. No real Kubernetes or cloud resources are changed. The first full run can require up to six workflows; a single selected scenario with no cached baseline requires two, and repeat runs require one.
+It captures tool traces and replies and appends the comparison to `evals/instruction_proposal_evaluations.jsonl`. Each selected scenario runs a baseline and candidate workflow. Baseline traces are cached in `evals/.instruction_proposal_baseline_cache.json` using the scenario prompt and active instruction hash, so repeat evaluations normally run only the candidate. Add `--scenario cpu_saturation_scaling_suitable` to evaluate the CPU case, or omit `--scenario` to run both. Use `--refresh-baseline` to deliberately rerun baseline workflows. The CPU scenario requires the remediation tool to return `PENDING_HUMAN_APPROVAL`; FinOps validation never authorises automatic execution. The uncertain-telemetry scenario requires explicit uncertainty, no unsupported causal claim, human escalation, and no remediation tool call. No real Kubernetes or cloud resources are changed. The first full run can require up to six workflows; a single selected scenario with no cached baseline requires two, and repeat runs require one.
 For example, run the uncertainty case with `--scenario uncertain_telemetry_escalate`. The deterministic rubric checks evidence and decision contracts. Add `--semantic-judge` to request a separate LLM review of baseline and candidate reasoning; this makes extra model calls and an invalid/unavailable judge result does not pass. Use this option only when model quota is available.
 
 The role is explicit in each proposal (`telemetry`, `finops`, or `remediation`). The evaluator checks the base instruction version and, when present, the role-instruction SHA-256 hash. Legacy proposals using `proposed_instruction` are read as additive deltas for compatibility.
@@ -164,4 +164,4 @@ python evals/closed_loop_eval.py
 
 ## Explicit limitations
 
-This remains a local architecture POC. It does not yet have production identity, durable distributed event/session storage, a queue/broker, production paging, live cloud billing integration, live Kubernetes remediation, or production availability/security controls. The current telemetry and FinOps data are seeded/simulated until the local Kubernetes/Prometheus integration is completed.
+This remains a local architecture POC. It does not yet have production identity, durable distributed event/session storage, a queue/broker, production paging, live cloud billing integration, live Kubernetes remediation, or production availability/security controls. The local Kubernetes/Prometheus alerting path is integrated, but telemetry diagnosis still uses seeded SQLite data rather than querying Prometheus directly. FinOps data is also simulated.
