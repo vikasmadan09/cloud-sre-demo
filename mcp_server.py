@@ -79,7 +79,8 @@ async def diagnose_service_health(service_name: str) -> dict:
                 samples = await prometheus_query(
                     client,
                     f'histogram_quantile(0.99, sum by (le) '
-                    f'(rate({metric}{{handler!="/metrics"}}[5m])))',
+                    f'(rate({metric}{{namespace="{PROMETHEUS_NAMESPACE}",'
+                    f'pod=~"{clean_svc}-.*",handler!="/metrics"}}[5m])))',
                 )
                 if samples:
                     latency = sample_value(samples)
