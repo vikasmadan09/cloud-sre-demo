@@ -51,6 +51,8 @@ def get_db() -> sqlite3.Connection:
 
 def init_db() -> None:
     with closing(get_db()) as conn:
+        # Enable WAL once during startup; the journal mode persists for this database.
+        conn.execute("PRAGMA journal_mode=WAL;")
         cur = conn.cursor()
         cur.execute("""
             CREATE TABLE IF NOT EXISTS services (
