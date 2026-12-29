@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from sre_agent.alert_payload import parse_alertmanager_payload
-from sre_agent.runner_service import close_runner, run_incident
+from sre_agent.runner_service import run_incident
 from sre_agent.learning_loop import (
     REVIEW_TOKEN, create_candidate, export_approved_cases, get_candidate, init_learning_db, list_review_history,
     list_candidates, promote_to_test_case, propose_instruction_change, record_incident_outcome,
@@ -116,7 +116,6 @@ async def lifespan(app: FastAPI):
     init_event_db()
     init_learning_db()
     yield
-    await close_runner()
 
 
 app = FastAPI(

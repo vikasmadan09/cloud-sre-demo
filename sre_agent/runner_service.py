@@ -71,9 +71,3 @@ async def run_incident(prompt: str, incident_id: str) -> dict[str, Any]:
     }
 
 
-async def close_runner() -> None:
-    """Lifecycle hook reserved for future persistent tool/session resources.
-
-    The current ADK Runner API does not require an explicit close operation here.
-    """
-    return None

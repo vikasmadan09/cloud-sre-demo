@@ -76,21 +76,21 @@ class FinOpsEvidenceTests(unittest.TestCase):
         result = self.remediate(service="ml-inference-svc", ref=ref, cost=180.0, replicas=12)
         self.assertEqual(result.decision_status, "BLOCKED_FINOPS_BUDGET_CAP")
 
-    def test_cpu_saturation_fixture_has_consistent_telemetry_but_still_requires_human_approval(self):
+    def test_legacy_seeded_health_endpoint_is_not_exposed(self):
         from fastapi.testclient import TestClient
 
         with TestClient(backend.app) as client:
-            health = client.get("/api/v1/sre/services/search-api/health")
-            self.assertEqual(health.status_code, 200)
-            payload = health.json()
-            self.assertIn("CPU saturation", payload["root_cause"])
-            self.assertTrue(any("CPUThrottlingHigh" in trace for trace in payload["raw_stack_traces"]))
-            self.assertFalse(any("HikariPool" in trace for trace in payload["raw_stack_traces"]))
+            response = client.get("/api/v1/sre/services/search-api/health")
 
-        ref = self.issue_ref("search-api")
-        result = self.remediate(service="search-api", ref=ref, cost=15.0, replicas=3)
-        self.assertEqual(result.decision_status, "PENDING_HUMAN_APPROVAL")
-        self.assertTrue(result.escalation_required)
+        self.assertEqual(response.status_code, 404)
+
+    def test_legacy_finops_read_endpoint_is_not_exposed(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(backend.app) as client:
+            response = client.get("/api/v1/finops/services/search-api")
+
+        self.assertEqual(response.status_code, 404)
 
     def test_concurrent_replay_has_only_one_winner(self):
         ref = self.issue_ref()
