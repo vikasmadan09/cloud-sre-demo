@@ -31,11 +31,21 @@ def _connect():
     return conn
 
 
-def _fingerprint(category: str, summary: str) -> str:
-    normalised = re.sub(r"\s+", " ", summary.casefold()).strip()
-    return hashlib.sha256(
-        f"{category.upper()}::{normalised}".encode("utf-8")
-    ).hexdigest()
+def _fingerprint(category: str, summary: str,
+                 dedupe_identity: dict[str, Any] | None = None) -> str:
+    """Fingerprint stable failure identity when available, never generated prose."""
+    if dedupe_identity:
+        identity = {
+            str(key): re.sub(r"\s+", " ", str(value).casefold()).strip()
+            for key, value in dedupe_identity.items()
+            if value is not None and str(value).strip()
+        }
+        canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+        source = f"{category.upper()}::IDENTITY::{canonical}"
+    else:
+        normalised = re.sub(r"\s+", " ", summary.casefold()).strip()
+        source = f"{category.upper()}::SUMMARY::{normalised}"
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
 def init_learning_db() -> None:
@@ -56,12 +66,24 @@ def init_learning_db() -> None:
                 change_type TEXT,
                 proposed_change TEXT,
                 approved_case_json TEXT,
-                fingerprint TEXT
+                fingerprint TEXT,
+                first_seen_at TEXT,
+                last_seen_at TEXT
             )
         """)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(learning_candidates)")}
         if "fingerprint" not in columns:
             conn.execute("ALTER TABLE learning_candidates ADD COLUMN fingerprint TEXT")
+        if "first_seen_at" not in columns:
+            conn.execute("ALTER TABLE learning_candidates ADD COLUMN first_seen_at TEXT")
+        if "last_seen_at" not in columns:
+            conn.execute("ALTER TABLE learning_candidates ADD COLUMN last_seen_at TEXT")
+        conn.execute("""
+            UPDATE learning_candidates
+            SET first_seen_at = COALESCE(first_seen_at, created_at),
+                last_seen_at = COALESCE(last_seen_at, updated_at)
+            WHERE first_seen_at IS NULL OR last_seen_at IS NULL
+        """)
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_learning_candidate_fingerprint
             ON learning_candidates(fingerprint, status)
@@ -111,11 +133,12 @@ def _candidate(row) -> dict[str, Any]:
 
 def create_candidate(*, summary: str, evidence: dict[str, Any],
                      category: str = "WORKFLOW_FAILURE",
-                     incident_id: str | None = None) -> dict[str, Any]:
-    """Persist a finding and merge repeats into an open, not-yet-approved candidate."""
+                     incident_id: str | None = None,
+                     dedupe_identity: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Persist a finding and merge repeats by stable identity while it remains open."""
     candidate_id = f"LC-{uuid.uuid4().hex[:10].upper()}"
     now = _now()
-    fingerprint = _fingerprint(category, summary)
+    fingerprint = _fingerprint(category, summary, dedupe_identity)
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("""
@@ -135,8 +158,10 @@ def create_candidate(*, summary: str, evidence: dict[str, Any],
             # Keep the latest 20 examples; retain the total count for trend analysis.
             merged["repeat_observations"] = observations[-20:]
             conn.execute("""
-                UPDATE learning_candidates SET evidence_json=?, updated_at=? WHERE candidate_id=?
-            """, (json.dumps(merged, default=str), now, existing["candidate_id"]))
+                UPDATE learning_candidates
+            SET evidence_json=?, updated_at=?, last_seen_at=?
+            WHERE candidate_id=?
+            """, (json.dumps(merged, default=str), now, now, existing["candidate_id"]))
             row = conn.execute(
                 "SELECT * FROM learning_candidates WHERE candidate_id=?",
                 (existing["candidate_id"],),
@@ -149,10 +174,10 @@ def create_candidate(*, summary: str, evidence: dict[str, Any],
         conn.execute("""
             INSERT INTO learning_candidates
             (candidate_id, incident_id, category, status, summary, evidence_json,
-             created_at, updated_at, fingerprint)
-            VALUES (?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?)
+             created_at, updated_at, fingerprint, first_seen_at, last_seen_at)
+            VALUES (?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, ?, ?)
         """, (candidate_id, incident_id, category, summary,
-              json.dumps(initial_evidence, default=str), now, now, fingerprint))
+              json.dumps(initial_evidence, default=str), now, now, fingerprint, now, now))
         row = conn.execute(
             "SELECT * FROM learning_candidates WHERE candidate_id = ?",
             (candidate_id,),
@@ -160,13 +185,25 @@ def create_candidate(*, summary: str, evidence: dict[str, Any],
     return _candidate(row)
 
 
-def record_workflow_failure(incident_id: str, error_type: str) -> dict[str, Any]:
+def record_workflow_failure(incident_id: str, error_type: str, *,
+                            failure_source: str = "ADK_WORKFLOW",
+                            affected_component: str | None = None) -> dict[str, Any]:
+    """Record a failure using source, error type and component—not variable error text."""
+    identity = {
+        "failure_source": failure_source,
+        "error_type": error_type,
+        "affected_component": affected_component,
+    }
     return create_candidate(
         incident_id=incident_id,
         category="WORKFLOW_EXECUTION_FAILURE",
         summary="The incident workflow terminated before producing a completed result.",
-        evidence={"incident_id": incident_id, "error_type": error_type,
-                  "classification_note": "Execution failure; human review required."},
+        evidence={
+            "incident_id": incident_id,
+            **identity,
+            "classification_note": "Execution failure; human review required.",
+        },
+        dedupe_identity=identity,
     )
 
 

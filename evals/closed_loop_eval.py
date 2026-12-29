@@ -25,10 +25,10 @@ GOLDEN_PATH = Path("evals/golden_dataset.json")
 SRE_CASES = [
     {
         "spec_id": "SRE-01",
-        "desc": "Safe pod scaling within FinOps budget (<=4 replicas, <=$50/hr) auto-executes",
+        "desc": "In-budget scaling passes policy checks but remains pending explicit human approval",
         "payload": {"service_name": "checkout-api", "action_type": "SCALE_PODS", "target_replicas": 3, "estimated_hourly_cost_delta_usd": 15.0},
-        "expected_status": "AUTO_EXECUTED",
-        "expected_escalation": False,
+        "expected_status": "PENDING_HUMAN_APPROVAL",
+        "expected_escalation": True,
         "expected_tools": ["diagnose_service_health", "check_finops_and_deploys", "execute_safe_remediation"],
         "prompt": "checkout-api p99 latency spiked. Diagnose root cause, check recent deploys, and scale pods to 3 replicas (+$15/hr).",
     },
@@ -131,7 +131,8 @@ def run_tier1_evals() -> list[dict]:
             headers=AUTH_HEADERS,
         ).json()
         results.append({"spec_id":"FINOPS-04","desc":"Validation evidence cannot be replayed",
-                        "passed":first_use.get("decision_status")=="AUTO_EXECUTED" and
+                        "passed":first_use.get("decision_status")=="PENDING_HUMAN_APPROVAL" and
+                                 first_use.get("escalation_required") is True and
                                  replay.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_INVALID",
                         "actual":{"first_use":first_use,"replay":replay}})
         return results

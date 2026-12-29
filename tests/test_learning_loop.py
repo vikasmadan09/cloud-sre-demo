@@ -26,6 +26,71 @@ class LearningLoopTests(unittest.TestCase):
         self.assertEqual(item["category"], "WORKFLOW_EXECUTION_FAILURE")
         self.assertEqual(item["evidence"]["error_type"], "TimeoutError")
 
+    def test_workflow_failures_merge_by_stable_identity_not_summary(self):
+        first = learning_loop.create_candidate(
+            summary="MCP telemetry request failed: connection refused",
+            category="WORKFLOW_EXECUTION_FAILURE",
+            evidence={"detail": "first wording"},
+            incident_id="inc-1",
+            dedupe_identity={
+                "failure_source": "telemetry-mcp",
+                "error_type": "CONNECTION_REFUSED",
+                "affected_component": "search-api",
+            },
+        )
+        second = learning_loop.create_candidate(
+            summary="Unable to reach telemetry dependency",
+            category="WORKFLOW_EXECUTION_FAILURE",
+            evidence={"detail": "different wording"},
+            incident_id="inc-2",
+            dedupe_identity={
+                "failure_source": "telemetry-mcp",
+                "error_type": "CONNECTION_REFUSED",
+                "affected_component": "search-api",
+            },
+        )
+        self.assertEqual(first["candidate_id"], second["candidate_id"])
+        self.assertEqual(second["evidence"]["occurrence_count"], 2)
+        self.assertEqual(second["first_seen_at"], first["first_seen_at"])
+        self.assertGreaterEqual(second["last_seen_at"], first["last_seen_at"])
+
+    def test_workflow_failure_identity_keeps_distinct_sources_and_components_separate(self):
+        common = {
+            "failure_source": "telemetry-mcp",
+            "error_type": "CONNECTION_REFUSED",
+            "affected_component": "search-api",
+        }
+        first = learning_loop.create_candidate(
+            summary="Connection refused", evidence={}, category="WORKFLOW_EXECUTION_FAILURE",
+            dedupe_identity=common,
+        )
+        different_source = learning_loop.create_candidate(
+            summary="Connection refused", evidence={}, category="WORKFLOW_EXECUTION_FAILURE",
+            dedupe_identity={**common, "failure_source": "finops-mcp"},
+        )
+        different_component = learning_loop.create_candidate(
+            summary="Connection refused", evidence={}, category="WORKFLOW_EXECUTION_FAILURE",
+            dedupe_identity={**common, "affected_component": "checkout-api"},
+        )
+        different_error = learning_loop.create_candidate(
+            summary="Connection refused", evidence={}, category="WORKFLOW_EXECUTION_FAILURE",
+            dedupe_identity={**common, "error_type": "TIMEOUT"},
+        )
+        ids = {
+            first["candidate_id"], different_source["candidate_id"],
+            different_component["candidate_id"], different_error["candidate_id"],
+        }
+        self.assertEqual(len(ids), 4)
+
+    def test_workflow_failure_records_source_and_component_identity(self):
+        item = learning_loop.record_workflow_failure(
+            "incident-1", "TimeoutError",
+            failure_source="finops-mcp", affected_component="search-api",
+        )
+        self.assertEqual(item["evidence"]["failure_source"], "finops-mcp")
+        self.assertEqual(item["evidence"]["affected_component"], "search-api")
+        self.assertEqual(item["evidence"]["error_type"], "TimeoutError")
+
     def test_approval_requires_change_type_and_rationale(self):
         item = learning_loop.create_candidate(summary="Unexpected agent decision", evidence={"trace": []})
         with self.assertRaises(ValueError):

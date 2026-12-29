@@ -108,7 +108,11 @@ async def process_incident(incident: Any) -> None:
             "status": "FAILED",
             "error": type(exc).__name__,
         })
-        record_workflow_failure(incident.incident_id, type(exc).__name__)
+        record_workflow_failure(
+            incident.incident_id, type(exc).__name__,
+            failure_source="ADK_WORKFLOW",
+            affected_component=getattr(incident, "service_name", None),
+        )
 
 
 @asynccontextmanager
