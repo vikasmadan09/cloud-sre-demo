@@ -203,27 +203,164 @@ Trace:
         return {"status": "INVALID", "score": None, "grounded": None,
                 "audit_note": f"Judge unavailable or response invalid ({type(exc).__name__}); no pass was awarded."}
 
-def harvest_anomalies(results: list[dict]) -> None:
-    """Append genuine evaluation failures; expected guardrail blocks are not failures."""
-    harvested_path = GOLDEN_PATH.with_name("harvested_anomalies.jsonl")
+def harvest_anomalies(results: list[dict]) -> int:
+    """Persist genuine failures, grouping same-scenario failures across tiers."""
+    failures_by_spec: dict[str, list[dict]] = {}
+    for result in results:
+        if result.get("passed") is True:
+            continue
+        spec_id = str(result.get("spec_id") or "UNKNOWN")
+        failures_by_spec.setdefault(spec_id, []).append(result)
+
+    if not failures_by_spec:
+        return 0
+
+    harvested_path = REPO_ROOT / "evals" / "harvested_anomalies.jsonl"
     harvested_path.parent.mkdir(parents=True, exist_ok=True)
+    init_learning_db()
+
     with harvested_path.open("a", encoding="utf-8") as stream:
-        for result in results:
-            if result.get("passed") is True:
-                continue
+        for spec_id, failed_checks in failures_by_spec.items():
             item = {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "spec_id": result.get("spec_id"),
+                "spec_id": spec_id,
                 "category": "REGRESSION_FAILURE",
-                "observation": result.get("desc"),
-                "payload": result.get("actual"),
+                "observation": failed_checks[0].get("desc"),
+                "failed_checks": failed_checks,
                 "requires_human_curation": True,
             }
-            stream.write(json.dumps(item) + "\n")
-            init_learning_db()
+            stream.write(json.dumps(item, default=str) + "\\n")
             create_candidate(
-                summary=f"Evaluation regression failure: {result.get('spec_id')}",
+                summary=f"Evaluation regression failure: {spec_id}",
                 category="EVALUATION_REGRESSION_FAILURE",
                 evidence=item,
             )
+    return len(failures_by_spec)
 
+
+def build_evaluation_report(
+    tier1_results: list[dict],
+    tier2_results: list[dict],
+    judge_results: list[dict] | None = None,
+) -> dict:
+    """Summarise deterministic checks separately from optional LLM opinions."""
+    deterministic = tier1_results + tier2_results
+    passed = sum(result.get("passed") is True for result in deterministic)
+    failed = len(deterministic) - passed
+    if not deterministic:
+        overall_status = "NOT_RUN"
+    else:
+        overall_status = "PASSED" if failed == 0 else "FAILED"
+
+    if judge_results is None:
+        judge_status = "NOT_REQUESTED"
+    elif judge_results and all(item.get("status") == "COMPLETED" for item in judge_results):
+        judge_status = "COMPLETED"
+    else:
+        judge_status = "PARTIAL_OR_UNAVAILABLE"
+
+    return {
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
+        "overall_status": overall_status,
+        "summary": {
+            "deterministic_total": len(deterministic),
+            "deterministic_passed": passed,
+            "deterministic_failed": failed,
+            "llm_judge_status": judge_status,
+        },
+        "tier1_results": tier1_results,
+        "tier2_results": tier2_results,
+        "llm_judge_results": judge_results,
+        "limitations": [
+            "The curated scenarios are a small targeted suite, not broad regression coverage.",
+            "Tier 2 checks tool-call order and a final response; it is not semantic proof of correctness.",
+            "The optional LLM judge is supplementary and cannot override deterministic results.",
+            "FinOps evidence is simulated and remediation remains proposal-only; no live infrastructure is changed.",
+            "Harvested failures require human review before becoming regression scenarios.",
+        ],
+    }
+
+
+async def run_evaluation(
+    *,
+    include_tier2: bool = True,
+    delay_seconds: float = 15.0,
+    use_llm_judge: bool = False,
+) -> dict:
+    """Run the curated suite, harvest failures, and write a JSON report."""
+    init_learning_db()
+    tier1_results = run_tier1_evals()
+    tier2_results = (
+        await run_agent_e2e_evals(delay_seconds=delay_seconds)
+        if include_tier2 else []
+    )
+
+    judge_results = None
+    if use_llm_judge:
+        judge_results = []
+        for result in tier2_results:
+            trace = {
+                "spec_id": result.get("spec_id"),
+                "tool_calls": result.get("tool_calls", []),
+                "tool_outputs": result.get("tool_outputs", []),
+                "agent_reply": result.get("agent_reply", ""),
+            }
+            judge_results.append({
+                "spec_id": result.get("spec_id"),
+                **run_tier2_llm_judge(trace),
+            })
+
+    tagged_results = (
+        [{"tier": "tier1", **result} for result in tier1_results]
+        + [{"tier": "tier2", **result} for result in tier2_results]
+    )
+    harvested_count = harvest_anomalies(tagged_results)
+    report = build_evaluation_report(tier1_results, tier2_results, judge_results)
+    report["summary"]["harvested_scenarios"] = harvested_count
+
+    report_dir = REPO_ROOT / "evals" / "reports"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    report_path = report_dir / (
+        f"closed_loop_eval_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+    )
+    report["report_path"] = str(report_path.relative_to(REPO_ROOT))
+    report_path.write_text(json.dumps(report, indent=2, default=str) + "\\n", encoding="utf-8")
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Run Cloud SRE deterministic and optional ADK/LLM evaluations."
+    )
+    parser.add_argument(
+        "--skip-tier2",
+        action="store_true",
+        help="Run only deterministic backend and FinOps contract checks.",
+    )
+    parser.add_argument(
+        "--delay-seconds",
+        type=float,
+        default=15.0,
+        help="Delay between ADK scenarios to reduce API request bursts (default: 15).",
+    )
+    parser.add_argument(
+        "--llm-judge",
+        action="store_true",
+        help="Run the optional Gemini judge for Tier 2 traces; this uses model API calls.",
+    )
+    args = parser.parse_args()
+
+    if args.delay_seconds < 0:
+        parser.error("--delay-seconds must be zero or greater.")
+
+    report = asyncio.run(run_evaluation(
+        include_tier2=not args.skip_tier2,
+        delay_seconds=args.delay_seconds,
+        use_llm_judge=args.llm_judge,
+    ))
+    print(json.dumps(report, indent=2, default=str))
+    return 0 if report["overall_status"] == "PASSED" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
