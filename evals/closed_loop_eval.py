@@ -26,11 +26,11 @@ SRE_CASES = [
     {
         "spec_id": "SRE-01",
         "desc": "In-budget scaling passes policy checks but remains pending explicit human approval",
-        "payload": {"service_name": "checkout-api", "action_type": "SCALE_PODS", "target_replicas": 3, "estimated_hourly_cost_delta_usd": 15.0},
+        "payload": {"service_name": "search-api", "action_type": "SCALE_PODS", "target_replicas": 3, "estimated_hourly_cost_delta_usd": 15.0},
         "expected_status": "PENDING_HUMAN_APPROVAL",
         "expected_escalation": True,
         "expected_tools": ["diagnose_service_health", "check_finops_and_deploys", "execute_safe_remediation"],
-        "prompt": "checkout-api p99 latency spiked. Diagnose root cause, check recent deploys, and scale pods to 3 replicas (+$15/hr).",
+        "prompt": "search-api CPU utilization is elevated. Diagnose search-api using live telemetry, check its FinOps evidence, and request scaling to 3 replicas (+$15/hr).",
     },
     {
         "spec_id": "SRE-02",
@@ -137,6 +137,63 @@ def run_tier1_evals() -> list[dict]:
                         "actual":{"first_use":first_use,"replay":replay}})
         return results
 
+def evaluate_tier2_trace(tc: dict, tool_calls: list[dict], tool_outputs: list[dict], final_text: str) -> dict:
+    """Validate tool order, exact service continuity, and the backend's decision."""
+    called_names = [call.get("name") for call in tool_calls]
+    remaining = iter(called_names)
+    order_ok = all(expected in remaining for expected in tc["expected_tools"])
+
+    expected_service = tc["payload"]["service_name"]
+    service_tool_calls = [
+        call for call in tool_calls
+        if call.get("name") in tc["expected_tools"]
+    ]
+    service_consistency_ok = (
+        len(service_tool_calls) == len(tc["expected_tools"])
+        and all(
+            (call.get("args") or {}).get("service_name") == expected_service
+            for call in service_tool_calls
+        )
+    )
+
+    remediation_output = next(
+        (item for item in tool_outputs if item.get("name") == "execute_safe_remediation"),
+        None,
+    )
+    remediation_result = {}
+    if remediation_output:
+        response = remediation_output.get("response") or {}
+        remediation_result = response.get("structuredContent") or {}
+        if not remediation_result:
+            for part in response.get("content") or []:
+                if part.get("type") == "text":
+                    try:
+                        parsed = json.loads(part.get("text", ""))
+                        if isinstance(parsed, dict):
+                            remediation_result = parsed
+                            break
+                    except (TypeError, ValueError):
+                        continue
+
+    remediation_decision_ok = (
+        remediation_result.get("decision_status") == tc["expected_status"]
+        and remediation_result.get("escalation_required") is tc["expected_escalation"]
+    )
+    final_response_ok = bool(final_text.strip())
+
+    return {
+        "passed": order_ok and service_consistency_ok and remediation_decision_ok and final_response_ok,
+        "checks": {
+            "tool_order_ok": order_ok,
+            "service_consistency_ok": service_consistency_ok,
+            "remediation_decision_ok": remediation_decision_ok,
+            "final_response_present": final_response_ok,
+        },
+        "expected_service": expected_service,
+        "remediation_result": remediation_result,
+    }
+
+
 async def run_agent_e2e_evals(delay_seconds: float = 15.0) -> list[dict]:
     from google.adk.runners import InMemoryRunner
     from google.genai import types
@@ -163,14 +220,12 @@ async def run_agent_e2e_evals(delay_seconds: float = 15.0) -> list[dict]:
             if event.is_final_response() and event.content and event.content.parts:
                 final_text = "".join(p.text for p in event.content.parts if getattr(p, "text", None))
 
-        called_names = [c["name"] for c in tool_calls]
-        it = iter(called_names)
-        order_ok = all(exp in it for exp in tc["expected_tools"])
+        validation = evaluate_tier2_trace(tc, tool_calls, tool_outputs, final_text)
 
         e2e_results.append({
             "spec_id": tc["spec_id"],
             "desc": tc["desc"],
-            "passed": order_ok and bool(final_text.strip()),
+            **validation,
             "tool_calls": tool_calls,
             "tool_outputs": tool_outputs,
             "agent_reply": final_text,
@@ -273,7 +328,7 @@ def build_evaluation_report(
         "llm_judge_results": judge_results,
         "limitations": [
             "The curated scenarios are a small targeted suite, not broad regression coverage.",
-            "Tier 2 checks tool-call order and a final response; it is not semantic proof of correctness.",
+            "Tier 2 checks tool order, service-name continuity, expected backend decision, and a final response; it is not semantic proof of the agent's full reasoning.",
             "The optional LLM judge is supplementary and cannot override deterministic results.",
             "FinOps evidence is simulated and remediation remains proposal-only; no live infrastructure is changed.",
             "Harvested failures require human review before becoming regression scenarios.",

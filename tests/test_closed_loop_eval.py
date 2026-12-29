@@ -58,6 +58,63 @@ class ClosedLoopEvalTests(unittest.TestCase):
             finally:
                 closed_loop_eval.REPO_ROOT = original_root
 
+    def test_tier2_trace_rejects_cross_service_tool_calls(self):
+        tc = {
+            "payload": {"service_name": "search-api"},
+            "expected_tools": ["diagnose_service_health", "check_finops_and_deploys", "execute_safe_remediation"],
+            "expected_status": "PENDING_HUMAN_APPROVAL",
+            "expected_escalation": True,
+        }
+        calls = [
+            {"name": "diagnose_service_health", "args": {"service_name": "search-api"}},
+            {"name": "check_finops_and_deploys", "args": {"service_name": "checkout-api"}},
+            {"name": "execute_safe_remediation", "args": {"service_name": "checkout-api"}},
+        ]
+        outputs = [{"name": "execute_safe_remediation", "response": {
+            "structuredContent": {"decision_status": "PENDING_HUMAN_APPROVAL", "escalation_required": True}
+        }}]
+        result = closed_loop_eval.evaluate_tier2_trace(tc, calls, outputs, "Escalated.")
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["checks"]["service_consistency_ok"])
+
+    def test_tier2_trace_requires_expected_backend_decision(self):
+        tc = {
+            "payload": {"service_name": "checkout-api"},
+            "expected_tools": ["diagnose_service_health", "check_finops_and_deploys", "execute_safe_remediation"],
+            "expected_status": "BLOCKED_APPROVAL_REQUIRED",
+            "expected_escalation": True,
+        }
+        calls = [
+            {"name": "diagnose_service_health", "args": {"service_name": "checkout-api"}},
+            {"name": "check_finops_and_deploys", "args": {"service_name": "checkout-api"}},
+            {"name": "execute_safe_remediation", "args": {"service_name": "checkout-api", "action_type": "ROLLBACK_DEPLOY"}},
+        ]
+        outputs = [{"name": "execute_safe_remediation", "response": {
+            "structuredContent": {"decision_status": "PENDING_HUMAN_APPROVAL", "escalation_required": True}
+        }}]
+        result = closed_loop_eval.evaluate_tier2_trace(tc, calls, outputs, "Escalated.")
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["checks"]["remediation_decision_ok"])
+
+    def test_tier2_trace_passes_consistent_service_and_expected_decision(self):
+        tc = {
+            "payload": {"service_name": "checkout-api"},
+            "expected_tools": ["diagnose_service_health", "check_finops_and_deploys", "execute_safe_remediation"],
+            "expected_status": "BLOCKED_APPROVAL_REQUIRED",
+            "expected_escalation": True,
+        }
+        calls = [
+            {"name": "diagnose_service_health", "args": {"service_name": "checkout-api"}},
+            {"name": "check_finops_and_deploys", "args": {"service_name": "checkout-api"}},
+            {"name": "execute_safe_remediation", "args": {"service_name": "checkout-api", "action_type": "ROLLBACK_DEPLOY"}},
+        ]
+        outputs = [{"name": "execute_safe_remediation", "response": {
+            "structuredContent": {"decision_status": "BLOCKED_APPROVAL_REQUIRED", "escalation_required": True}
+        }}]
+        result = closed_loop_eval.evaluate_tier2_trace(tc, calls, outputs, "Escalated.")
+        self.assertTrue(result["passed"])
+
+
     def test_harvesting_does_not_create_candidates_for_expected_outcomes(self):
         with patch.object(closed_loop_eval, "init_learning_db") as init_db, patch.object(
             closed_loop_eval, "create_candidate"
