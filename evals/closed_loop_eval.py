@@ -229,7 +229,7 @@ def harvest_anomalies(results: list[dict]) -> int:
                 "failed_checks": failed_checks,
                 "requires_human_curation": True,
             }
-            stream.write(json.dumps(item, default=str) + "\\n")
+            stream.write(json.dumps(item, default=str) + "\n")
             create_candidate(
                 summary=f"Evaluation regression failure: {spec_id}",
                 category="EVALUATION_REGRESSION_FAILURE",
@@ -324,7 +324,7 @@ async def run_evaluation(
         f"closed_loop_eval_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
     )
     report["report_path"] = str(report_path.relative_to(REPO_ROOT))
-    report_path.write_text(json.dumps(report, indent=2, default=str) + "\\n", encoding="utf-8")
+    report_path.write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
     return report
 
 
