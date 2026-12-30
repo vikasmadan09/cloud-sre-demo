@@ -1,0 +1,27 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: search-api-alerts
+  namespace: monitoring
+  labels:
+    release: sre-monitoring
+spec:
+  groups:
+    - name: search-api.rules
+      rules:
+        - alert: SearchAPIHighCPU
+          expr: |
+            sum by (namespace, pod) (
+              rate(container_cpu_usage_seconds_total{
+                namespace="sre-demo",
+                container="search-api",
+                image!=""
+              }[1m])
+            ) > 0.4
+          for: 1m
+          labels:
+            severity: warning
+            service: search-api
+          annotations:
+            summary: "High CPU consumption detected in search-api"
+            description: "search-api is consuming more than 80% of its configured CPU limit."
