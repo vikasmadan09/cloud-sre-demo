@@ -28,17 +28,17 @@ def inc(name: str) -> None:
         METRICS[name] += 1
 
 def harvest_live_sre_block(service_name: str, action_type: str, status_val: str, reason: str) -> None:
-    # Runtime observations are append-only and separate from the curated eval baseline.
-    # Never mutate golden_dataset.json from a live request.
-    gd = Path("evals/harvested_anomalies.jsonl")
-    gd.parent.mkdir(parents=True, exist_ok=True)
+    # Expected runtime guardrail decisions are observations, not evaluation regressions.
+    # Keep them separate from harvested_anomalies.jsonl, which is reserved for failed evals.
+    observations_path = Path("evals/runtime_observations.jsonl")
+    observations_path.parent.mkdir(parents=True, exist_ok=True)
     item = {
         "timestamp": now_ist(),
         "spec_id": "LIVE_TRAFFIC",
         "category": status_val,
         "learned_rule": f"{service_name} ({action_type}): {reason}",
     }
-    with gd.open("a", encoding="utf-8") as stream:
+    with observations_path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(item) + "\n")
 
 def now_ist() -> str:
