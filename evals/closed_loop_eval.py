@@ -19,7 +19,7 @@ load_dotenv()
 from sre_agent.learning_loop import create_candidate, init_learning_db
 
 BACKEND_URL = os.getenv("SRE_BACKEND_URL", "http://localhost:8000").rstrip("/")
-AUTH_HEADERS = {"Authorization": "Bearer sre-eval-runner-jwt"}
+AUTH_HEADERS = {"Authorization": f"Bearer {os.getenv('SRE_BEARER_TOKEN', 'sre-oncall-verified-jwt')}"}
 GOLDEN_PATH = Path("evals/golden_dataset.json")
 
 SRE_CASES = [
