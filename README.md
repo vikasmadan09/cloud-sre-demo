@@ -87,7 +87,7 @@ The backend is the final enforcement boundary regardless of agent instructions. 
 
 ## Evaluation and learning loop
 
-- `evals/golden_dataset.json` contains curated reference records; it is not currently loaded by the executable evaluators. The executable backend/agent suite is defined in `evals/closed_loop_eval.py`, while instruction baseline-versus-candidate scenarios are defined in `evals/instruction_proposal_eval.py`. Keep these sources aligned when adding or changing regression cases.
+- `evals/golden_dataset.json` supplies the curated expected decisions for the SRE-02 and SRE-03 backend/agent regression scenarios executed by `evals/closed_loop_eval.py`. Scenario prompts and request payloads remain in the evaluator; expected decision status and escalation are loaded from the dataset at startup and validated for duplicate or unknown scenario IDs. The instruction baseline-versus-candidate scenarios remain separately defined in `evals/instruction_proposal_eval.py` because they evaluate proposed instruction changes against a cached baseline.
 - Backend policy tests cover missing bearer-token authentication, missing/valid/wrong-service/expired/replayed FinOps validation evidence, plus cost/replica guardrails.
 - Alert payload tests cover firing/resolved alerts, missing service identity and malformed scaling annotations.
 - Expected runtime guardrail blocks are append-only observations in `evals/runtime_observations.jsonl`; failed deterministic/agent evaluations are recorded separately in `evals/harvested_anomalies.jsonl` and require human review before promotion.
