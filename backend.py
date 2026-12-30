@@ -1,5 +1,6 @@
 import html
 import json
+import os
 import sqlite3
 import threading
 import uuid
@@ -13,6 +14,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 DB_PATH = "cloud_sre_finops.db"
+SRE_BEARER_TOKEN = os.getenv("SRE_BEARER_TOKEN", "sre-oncall-verified-jwt")
 IST_TZ = timezone(timedelta(hours=5, minutes=30))
 MAX_POLICY_COST_DELTA_USD = 50.0
 MAX_POLICY_REPLICAS = 4
@@ -173,8 +175,10 @@ def execute_remediation(
     req: RemediationRequest,
     authorization: Optional[str] = Header(default=None),
 ):
-    if not authorization or not authorization.startswith("Bearer "):
+    if not authorization:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing SRE Bearer token.")
+    if authorization != f"Bearer {SRE_BEARER_TOKEN}":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid SRE Bearer token.")
 
     clean_svc = req.service_name.strip().lower()
     action_id = f"SRE-{uuid.uuid4().hex[:5].upper()}"
