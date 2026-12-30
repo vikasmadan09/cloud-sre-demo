@@ -171,6 +171,10 @@ Example review request:
 
 Set `LEARNING_REVIEW_TOKEN` and pass it in the `X-Learning-Review-Token` header to review endpoints.
 
+## Reproduce the Kubernetes environment from scratch
+
+For a fresh Windows laptop using WSL2, follow the step-by-step [Kubernetes + Prometheus + Alertmanager setup guide](infra/kubernetes/README.md). It covers WSL preparation, Docker/kubectl/kind/Helm installation, cloning the repository, creating the kind cluster, installing the monitoring stack, building/loading the sample image, deploying the workload, configuring the webhook, verifying the alert-to-incident path, troubleshooting and cleanup.
+
 ## Local run (after dependencies are installed)
 
 Configure `GOOGLE_API_KEY` and optional `GEMINI_MODEL`, `SRE_MCP_URL`, `SRE_BACKEND_URL`, `PROMETHEUS_URL`, `PROMETHEUS_NAMESPACE`, and `ALERTMANAGER_WEBHOOK_TOKEN`. Set `SRE_BEARER_TOKEN` to the shared value expected by the policy backend and MCP server; the local default is for the isolated demo only. Set `LEARNING_REVIEW_TOKEN` before exposing review endpoints beyond a trusted local environment.
