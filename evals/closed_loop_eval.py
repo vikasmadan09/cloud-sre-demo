@@ -75,14 +75,23 @@ def run_tier1_evals() -> list[dict]:
             results.append({"spec_id": c["spec_id"], "desc": c["desc"], "passed": passed, "actual": actual})
 
         # Explicit negative-path contract checks: no token, wrong service, expired token, replay.
-        no_token = client.post(
+        no_evidence = client.post(
             f"{BACKEND_URL}/api/v1/sre/remediate",
             json={"service_name":"checkout-api","action_type":"SCALE_PODS","target_replicas":3},
             headers=AUTH_HEADERS,
         ).json()
-        results.append({"spec_id":"FINOPS-01","desc":"Scaling without validation evidence is blocked",
-                        "passed":no_token.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_REQUIRED",
-                        "actual":no_token})
+        results.append({"spec_id":"FINOPS-01","desc":"Scaling without FinOps validation evidence is blocked",
+                        "passed":no_evidence.get("decision_status")=="BLOCKED_FINOPS_VALIDATION_REQUIRED",
+                        "actual":no_evidence})
+
+        missing_auth_response = client.post(
+            f"{BACKEND_URL}/api/v1/sre/remediate",
+            json={"service_name":"checkout-api","action_type":"SCALE_PODS","target_replicas":3},
+        )
+        results.append({"spec_id":"AUTH-01","desc":"Remediation requests without a bearer token are rejected",
+                        "passed":missing_auth_response.status_code == 401,
+                        "actual":{"status_code":missing_auth_response.status_code,
+                                  "body":missing_auth_response.json()}})
 
         issued = client.post(f"{BACKEND_URL}/api/v1/finops/validate",params={"service_name":"checkout-api"}).json()
         wrong_service = client.post(
