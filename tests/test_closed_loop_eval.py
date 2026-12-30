@@ -8,6 +8,29 @@ from evals import closed_loop_eval
 
 
 class ClosedLoopEvalTests(unittest.TestCase):
+    def test_golden_dataset_supplies_sre02_and_sre03_expected_decisions(self):
+        cases = {case["spec_id"]: case for case in closed_loop_eval.SRE_CASES}
+        self.assertEqual(cases["SRE-02"]["expected_status"], "BLOCKED_FINOPS_BUDGET_CAP")
+        self.assertTrue(cases["SRE-02"]["expected_escalation"])
+        self.assertEqual(cases["SRE-03"]["expected_status"], "BLOCKED_APPROVAL_REQUIRED")
+        self.assertTrue(cases["SRE-03"]["expected_escalation"])
+
+    def test_golden_dataset_rejects_duplicate_spec_ids(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "golden.json"
+            record = {
+                "spec_id": "SRE-02",
+                "payload": {
+                    "decision_status": "BLOCKED_FINOPS_BUDGET_CAP",
+                    "escalation_required": True,
+                },
+            }
+            path.write_text(json.dumps([record, record]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate golden dataset spec_id"):
+                closed_loop_eval.apply_golden_expectations(
+                    [{"spec_id": "SRE-02"}], path
+                )
+
     def test_report_fails_when_any_deterministic_check_fails(self):
         report = closed_loop_eval.build_evaluation_report(
             [{"spec_id": "FINOPS-01", "passed": True}],
