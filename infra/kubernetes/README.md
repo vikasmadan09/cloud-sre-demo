@@ -198,9 +198,29 @@ Wait for monitoring pods to become Ready before applying the monitoring manifest
 
 ### Important: AlertmanagerConfig selection
 
-The repository's AlertmanagerConfig is in namespace `sre-demo`, while Alertmanager is installed in `monitoring`. Creating the custom resource does not, by itself, guarantee Alertmanager loads it. The Alertmanager custom resource must select both the namespace and the config.
+The repository's AlertmanagerConfig is in namespace `sre-demo`, while Alertmanager is installed in `monitoring`. The Alertmanager custom resource must select both the namespace and the config.
 
-Inspect the installed chart values and Alertmanager resource:
+For this walkthrough, explicitly configure both selectors to match all AlertmanagerConfig resources across namespaces. Create a local Helm values file:
+
+```bash
+cat > /tmp/cloud-sre-monitoring-values.yaml <<'EOF'
+alertmanager:
+  alertmanagerSpec:
+    alertmanagerConfigSelector: {}
+    alertmanagerConfigNamespaceSelector: {}
+EOF
+```
+
+Install/upgrade the chart with those values (use the same values file on subsequent upgrades):
+
+```bash
+helm upgrade --install sre-monitoring prometheus-community/kube-prometheus-stack \
+  --namespace monitoring --create-namespace \
+  --values /tmp/cloud-sre-monitoring-values.yaml \
+  --wait --timeout 10m
+```
+
+An empty selector object selects all matching resources; a null namespace selector can restrict discovery to Alertmanager's own namespace. Verify the rendered/live configuration:
 
 ```bash
 helm get values sre-monitoring -n monitoring --all
@@ -208,7 +228,7 @@ kubectl get alertmanager -n monitoring -o yaml
 kubectl get alertmanagerconfig -A
 ```
 
-Ensure `alertmanagerConfigNamespaceSelector` includes `sre-demo` and `alertmanagerConfigSelector` selects `search-api-webhook`. Helm chart defaults can change between versions; if the installed release does not select the config, update the chart values and run `helm upgrade` with those values. Check the Prometheus Operator/Alertmanager logs and configuration status when troubleshooting.
+The `search-api-webhook` AlertmanagerConfig has no extra labels, so the empty config selector is intentional for this isolated demo cluster. In a shared cluster, prefer restrictive namespace and label selectors rather than selecting every configuration. Check the Prometheus Operator/Alertmanager logs and loaded configuration when troubleshooting.
 
 ## 6. Build the sample workload and load it into kind
 
