@@ -36,7 +36,7 @@ class FinOpsEvidenceTests(unittest.TestCase):
             estimated_hourly_cost_delta_usd=cost,
             finops_validation_ref=ref,
         )
-        return backend.execute_remediation(request, authorization="Bearer test-token")
+        return backend.execute_remediation(request, authorization=f"Bearer {backend.SRE_BEARER_TOKEN}")
 
     def test_missing_evidence_is_blocked(self):
         result = self.remediate()
