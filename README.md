@@ -88,7 +88,7 @@ The backend is the final enforcement boundary regardless of agent instructions. 
 ## Evaluation and learning loop
 
 - evals/golden_dataset.json is a curated, version-controlled evaluation baseline.
-- Backend policy tests cover missing, valid, wrong-service, expired and replayed validation evidence, plus cost/replica guardrails.
+- Backend policy tests cover missing bearer-token authentication, missing/valid/wrong-service/expired/replayed FinOps validation evidence, plus cost/replica guardrails.
 - Alert payload tests cover firing/resolved alerts, missing service identity and malformed scaling annotations.
 - Runtime observations are kept separate from the curated baseline and must be reviewed before promotion.
 - Recurring findings with the same category and normalised summary are consolidated into one open learning candidate. The total occurrence count is retained, while only the latest 20 evidence examples are kept.
