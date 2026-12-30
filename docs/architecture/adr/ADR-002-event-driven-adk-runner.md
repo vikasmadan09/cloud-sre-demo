@@ -27,6 +27,6 @@ The existing sequential ADK workflow remains responsible for telemetry investiga
 - A unique session is created per incident; this POC uses an in-memory ADK session service.
 - The event ledger is local SQLite and is not a distributed queue or production incident store.
 - The endpoint supports an optional shared token and is intended for a trusted local environment only.
-- The existing telemetry and FinOps backends remain seeded/simulated until the Kubernetes and Prometheus integration is added.
-- No Kubernetes resource is modified by this decision. The existing remediation response is a simulated decision record.
+- The local Kubernetes and Prometheus integration is now implemented separately from this ADR: a sample workload is scraped, a PrometheusRule triggers Alertmanager, and Alertmanager delivers the webhook to the event receiver.
+- The remediation response remains a simulated decision record. The POC does not execute Kubernetes or cloud changes.
 - Production deployment would require durable session/event storage, authenticated service-to-service delivery, queueing/retry controls, concurrency limits, observability, and operational ownership.
