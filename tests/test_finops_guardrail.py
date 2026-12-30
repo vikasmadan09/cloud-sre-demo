@@ -61,6 +61,19 @@ class FinOpsEvidenceGuardrailTests(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
         self.assertEqual(response.json()["detail"], "Missing SRE Bearer token.")
 
+    def test_invalid_bearer_token_is_rejected(self):
+        response = self.client.post(
+            "/api/v1/sre/remediate",
+            json={
+                "service_name": "checkout-api",
+                "action_type": "SCALE_PODS",
+                "target_replicas": 3,
+            },
+            headers={"Authorization": "Bearer incorrect-token"},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"], "Invalid SRE Bearer token.")
+
     def test_valid_reference_creates_proposal_and_still_requires_human_approval(self):
         ref = self.issue_ref()
         first = self.remediate(ref=ref)
