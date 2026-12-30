@@ -90,7 +90,7 @@ The backend is the final enforcement boundary regardless of agent instructions. 
 - evals/golden_dataset.json is a curated, version-controlled evaluation baseline.
 - Backend policy tests cover missing bearer-token authentication, missing/valid/wrong-service/expired/replayed FinOps validation evidence, plus cost/replica guardrails.
 - Alert payload tests cover firing/resolved alerts, missing service identity and malformed scaling annotations.
-- Runtime observations are kept separate from the curated baseline and must be reviewed before promotion.
+- Expected runtime guardrail blocks are append-only observations in `evals/runtime_observations.jsonl`; failed deterministic/agent evaluations are recorded separately in `evals/harvested_anomalies.jsonl` and require human review before promotion.
 - Recurring findings with the same category and normalised summary are consolidated into one open learning candidate. The total occurrence count is retained, while only the latest 20 evidence examples are kept.
 - Approved candidates are no longer merged into; a new observation starts a fresh candidate so review decisions remain auditable.
 - Runtime agent instructions live in `sre_agent/instruction_set.json`, are versioned, and have a 4,200-character combined budget. `agent.py` loads these instructions at process startup.
