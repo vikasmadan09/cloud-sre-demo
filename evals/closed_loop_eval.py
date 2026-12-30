@@ -390,7 +390,6 @@ async def run_evaluation(
     use_llm_judge: bool = False,
 ) -> dict:
     """Run the curated suite, harvest failures, and write a JSON report."""
-    init_learning_db()
     tier1_results = run_tier1_evals()
     tier2_results = (
         await run_agent_e2e_evals(delay_seconds=delay_seconds)
