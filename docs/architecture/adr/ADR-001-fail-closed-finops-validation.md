@@ -62,7 +62,7 @@ No emergency override is introduced. Any break-glass path requires a separate AD
 ## Data and evaluation handling
 
 - `evals/golden_dataset.json` remains a curated baseline and is not rewritten by evaluation or live request handlers.
-- Runtime observations are appended to `evals/harvested_anomalies.jsonl` and require human review before promotion.
+- Expected runtime guardrail blocks are appended to `evals/runtime_observations.jsonl`; failed evaluation cases are appended to `evals/harvested_anomalies.jsonl` and require human review before promotion.
 - A missing `GOOGLE_API_KEY` means the LLM judge is skipped; it must not be represented as a passing score.
 
 ## Out of scope
