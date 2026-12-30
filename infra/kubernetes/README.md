@@ -351,7 +351,16 @@ The script starts the policy backend on port 8000, MCP server on 8001 and event 
 curl -i http://127.0.0.1:8002/health
 ```
 
-Keep the service terminal running. Stop with Ctrl+C. If a configured variable is not being picked up, inspect the relevant module's dotenv/configuration loading rather than assuming the shell automatically reads `.env`.
+Keep the service terminal running. Stop with Ctrl+C. The application reads environment variables from the process environment; it does not automatically load this `.env` file. Export the values into the current shell before starting the services:
+
+```bash
+set -a
+source .env
+set +a
+./start.sh
+```
+
+Keep this terminal open. The exported values are inherited by all three child processes.
 
 ## 11. Trigger and trace an incident
 
