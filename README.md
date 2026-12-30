@@ -6,6 +6,14 @@ A personal architecture sandbox exploring how monitoring events can trigger agen
 
 This is an established industry problem, not a claim of a novel or production-ready autonomous SRE platform. The focus is the architecture: event-driven execution, specialised agents, policy boundaries, failure handling, human escalation and evaluation.
 
+## Documentation
+
+- [Application setup and local operation](docs/APPLICATION_SETUP.md) — prerequisites, WSL setup, environment variables, startup, tests and troubleshooting.
+- [Architecture](docs/ARCHITECTURE.md) — component responsibilities, event/data flow, policy boundaries and known limitations.
+- [API reference](docs/API_REFERENCE.md) — backend endpoints, MCP tools, Alertmanager webhook, incident lookup and learning-review APIs.
+- [Evaluation and human-governed learning](docs/EVALUATION_AND_LEARNING.md) — golden dataset, deterministic/agent evaluations, anomaly harvesting, candidate review and instruction proposals.
+- [Kubernetes reproduction guide](infra/kubernetes/README.md) — fresh WSL2 setup through kind, Prometheus, Alertmanager and end-to-end event delivery.
+
 ## Implemented event-driven workflow
 
 The current local path is integrated end to end: a Kubernetes workload is scraped by Prometheus, an alert is delivered by Alertmanager to FastAPI, and the receiver invokes the Google ADK workflow. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the detailed diagrams, component responsibilities and limitations.
