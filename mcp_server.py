@@ -9,7 +9,7 @@ logger = logging.getLogger("sre-fastmcp")
 BACKEND_URL = os.getenv("SRE_BACKEND_URL", "http://localhost:8000")
 PROMETHEUS_URL = os.getenv("PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
 PROMETHEUS_NAMESPACE = os.getenv("PROMETHEUS_NAMESPACE", "sre-demo")
-SRE_JWT = os.getenv("SRE_BEARER_TOKEN", "Bearer sre-oncall-verified-jwt")
+SRE_JWT = f"Bearer {os.getenv('SRE_BEARER_TOKEN', 'sre-oncall-verified-jwt')}"
 mcp = FastMCP(name="Cloud-SRE-FinOps-MCP-Gateway")
 
 
