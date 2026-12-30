@@ -87,7 +87,7 @@ The backend is the final enforcement boundary regardless of agent instructions. 
 
 ## Evaluation and learning loop
 
-- evals/golden_dataset.json is a curated, version-controlled evaluation baseline.
+- `evals/golden_dataset.json` contains curated reference records; it is not currently loaded by the executable evaluators. The executable backend/agent suite is defined in `evals/closed_loop_eval.py`, while instruction baseline-versus-candidate scenarios are defined in `evals/instruction_proposal_eval.py`. Keep these sources aligned when adding or changing regression cases.
 - Backend policy tests cover missing bearer-token authentication, missing/valid/wrong-service/expired/replayed FinOps validation evidence, plus cost/replica guardrails.
 - Alert payload tests cover firing/resolved alerts, missing service identity and malformed scaling annotations.
 - Expected runtime guardrail blocks are append-only observations in `evals/runtime_observations.jsonl`; failed deterministic/agent evaluations are recorded separately in `evals/harvested_anomalies.jsonl` and require human review before promotion.
