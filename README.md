@@ -100,7 +100,7 @@ The backend is the final enforcement boundary regardless of agent instructions. 
 
 The proposal evaluator compares the current role instruction with a candidate formed by **appending** the reviewed delta. It never replaces the stable role instruction, so existing fail-closed rules and the `{finops_validation_result}` hand-off remain present.
 
-After starting the local backend (8000) and MCP server (8001), and configuring `GOOGLE_API_KEY`, run:
+After starting the local backend (8000) and MCP server (8001), and configuring `GOOGLE_API_KEY` plus the same `SRE_BEARER_TOKEN` for the backend and MCP server, run:
 
 ```bash
 python -m evals.instruction_proposal_eval --proposal-id IP-E9DA366AFC --scenario database_pool_exhaustion
@@ -173,7 +173,7 @@ Set `LEARNING_REVIEW_TOKEN` and pass it in the `X-Learning-Review-Token` header 
 
 ## Local run (after dependencies are installed)
 
-Configure GOOGLE_API_KEY and optional GEMINI_MODEL, SRE_MCP_URL, SRE_BACKEND_URL, and ALERTMANAGER_WEBHOOK_TOKEN environment variables.
+Configure `GOOGLE_API_KEY` and optional `GEMINI_MODEL`, `SRE_MCP_URL`, `SRE_BACKEND_URL`, `PROMETHEUS_URL`, `PROMETHEUS_NAMESPACE`, and `ALERTMANAGER_WEBHOOK_TOKEN`. Set `SRE_BEARER_TOKEN` to the shared value expected by the policy backend and MCP server; the local default is for the isolated demo only. Set `LEARNING_REVIEW_TOKEN` before exposing review endpoints beyond a trusted local environment.
 
 Start the local services:
 
