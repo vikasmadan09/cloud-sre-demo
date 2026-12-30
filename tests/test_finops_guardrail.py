@@ -1,6 +1,9 @@
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -97,6 +100,23 @@ class FinOpsEvidenceGuardrailTests(unittest.TestCase):
             headers=self.headers(),
         )
         self.assertEqual(response.json()["decision_status"], "BLOCKED_FINOPS_BUDGET_CAP")
+
+    def test_expected_runtime_guardrail_is_not_harvested_as_eval_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("backend.Path", side_effect=lambda value: Path(temp_dir) / value):
+                backend.harvest_live_sre_block(
+                    "ml-inference-svc",
+                    "SCALE_GPU_NODES",
+                    "BLOCKED_FINOPS_BUDGET_CAP",
+                    "Cost delta exceeds the configured budget cap.",
+                )
+
+            observations = Path(temp_dir) / "evals" / "runtime_observations.jsonl"
+            eval_failures = Path(temp_dir) / "evals" / "harvested_anomalies.jsonl"
+            records = [json.loads(line) for line in observations.read_text().splitlines()]
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["spec_id"], "LIVE_TRAFFIC")
+            self.assertFalse(eval_failures.exists())
 
 
 if __name__ == "__main__":
