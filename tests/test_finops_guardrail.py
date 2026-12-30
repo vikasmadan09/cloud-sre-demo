@@ -24,7 +24,7 @@ class FinOpsEvidenceGuardrailTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def headers(self):
-        return {"Authorization": "Bearer test-runner"}
+        return {"Authorization": f"Bearer {backend.SRE_BEARER_TOKEN}"}
 
     def issue_ref(self, service="checkout-api"):
         response = self.client.post("/api/v1/finops/validate", params={"service_name": service})
